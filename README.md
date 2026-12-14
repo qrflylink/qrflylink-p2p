@@ -2,9 +2,6 @@
 
 Direct browser-to-browser file, note, and prompt sharing via QR code.
 
-[![License: MIT](https://shields.io)](LICENSE)
-[![Zero Dependencies](https://shields.io)](#self-hosting)
-
 **Live App:** [qrflylink.com](https://qrflylink.com)
 
 ## Features
