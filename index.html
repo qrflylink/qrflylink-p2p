@@ -10,12 +10,16 @@
   <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
   <link rel="apple-touch-icon" href="/favicon.png" />
   <link rel="canonical" href="https://qrflylink.com" />
+  <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large" />
+  <meta property="og:image" content="https://qrflylink.com/favicon.png" />
+  <meta property="og:image:alt" content="QrFlyLink – Instant QR Code File Transfer & P2P Bridge" />
+  <meta name="twitter:image" content="https://qrflylink.com/favicon.png" />
   <meta property="og:title" content="QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge" />
   <meta property="og:description" content="Send files, notes, and AI prompts from phone to PC instantly using a QR code. Zero-server WebRTC P2P file transfer with end-to-end encryption and client-side auto-redaction. No login required." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://qrflylink.com" />
   <meta property="og:site_name" content="QrFlyLink" />
-  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge" />
   <meta name="twitter:description" content="Send files, notes, and AI prompts from phone to PC instantly using a QR code. Zero-server WebRTC P2P file transfer with end-to-end encryption and client-side auto-redaction. No login required." />
   <script type="application/ld+json">
@@ -32,6 +36,54 @@
       "price": "0",
       "priceCurrency": "GBP"
     }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Is there a file size limit for P2P transfers?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Individual files up to 100 MB are supported directly browser-to-browser via WebRTC without cloud upload servers, provided both browser tabs remain open and have sufficient device memory."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does QrFlyLink work between iPhone (iOS) and Windows/Mac?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. QrFlyLink works seamlessly across Safari, Chrome, Edge, and Firefox on iOS, Android, Windows, and macOS with zero app installation required."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What sensitive data does Auto-Redact hide before sending?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Auto-Redact scans text locally in your browser before transmission and automatically masks common API keys, tokens, email addresses, and phone numbers so private credentials never leave your device."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is QrFlyLink free to use?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes—QrFlyLink is 100% free to use with no account creation, subscription fees, or daily transfer limits."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can I send files to a print shop without saving them?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes—use Print-Only Mode to hide the download button, keep files out of the Downloads folder, auto-wipe after printing, and remotely wipe anytime. (Note: Browsers cannot block screenshots or \"Save as PDF\" in the system print dialog, so only share with shops you trust.)"
+        }
+      }
+    ]
   }
   </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha512-CNgIRecGo7nphbeZ04Sc13ka07paqdeTu0WR1IM4kNcpmBAUSHSQX0FslNhTDadL4O5SAGapGt4FodqL8My0mA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
@@ -1204,7 +1256,7 @@
     </div>
   </section>
   <p class="hint" style="text-align:center">
-    <strong>qrflylink.com</strong> • Zero server storage (browser memory only) • 
+    <strong>qrflylink.com</strong> • <a href="https://github.com/qrflylink/qrflylink-p2p" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">Open Source on GitHub</a> • Zero server storage (browser memory only) • 
     Only pair with devices you trust.
   </p>
   </footer>
