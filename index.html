@@ -1,0 +1,1212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob: data:; worker-src 'self' blob: data: https://esm.sh; connect-src 'self' wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <title>QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge</title>
+  <meta name="description" content="Share files, notes & AI prompts across devices via QR code. No files stored on servers, encrypted P2P, auto-redact & Print-Only Mode. Free, no login required." />
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/favicon.png" />
+  <link rel="canonical" href="https://qrflylink.com" />
+  <meta property="og:title" content="QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge" />
+  <meta property="og:description" content="Send files, notes, and AI prompts from phone to PC instantly using a QR code. Zero-server WebRTC P2P file transfer with end-to-end encryption and client-side auto-redaction. No login required." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://qrflylink.com" />
+  <meta property="og:site_name" content="QrFlyLink" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge" />
+  <meta name="twitter:description" content="Send files, notes, and AI prompts from phone to PC instantly using a QR code. Zero-server WebRTC P2P file transfer with end-to-end encryption and client-side auto-redaction. No login required." />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "QrFlyLink",
+    "url": "https://qrflylink.com",
+    "description": "Send files, notes, and AI prompts from phone to PC instantly using a QR code. Zero-server WebRTC P2P file transfer with end-to-end encryption and client-side auto-redaction. No login required.",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "Web Browser",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "GBP"
+    }
+  }
+  </script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha512-CNgIRecGo7nphbeZ04Sc13ka07paqdeTu0WR1IM4kNcpmBAUSHSQX0FslNhTDadL4O5SAGapGt4FodqL8My0mA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <style>
+    :root {
+      --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8;
+      --accent:#38bdf8; --accent-hover:#0284c7; --success:#22c55e;
+      --danger:#fb7185; --border:#334155;
+    }
+    * { box-sizing:border-box; font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
+    body { background:var(--bg); color:var(--text); margin:0; padding:24px 16px; min-height:100vh; }
+    .container { width:100%; max-width:720px; margin:0 auto; }
+    header { text-align:center; margin:4px 0 22px; }
+    h1 { margin:0 0 5px; font-size:clamp(1.45rem,5vw,1.9rem); letter-spacing:-.03em; }
+    .subtitle { color:var(--muted); font-size:.92rem; margin:0; line-height:1.5; }
+    .badge { display:inline-block; padding:6px 12px; border-radius:999px; font-size:.8rem; font-weight:650; margin-top:12px; background:#334155; color:#cbd5e1; }
+    .badge.connected { background:rgba(34,197,94,.16); color:#86efac; }
+    .badge.warning { background:rgba(245,158,11,.16); color:#fcd34d; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:14px; box-shadow:0 8px 24px rgba(0,0,0,.12); transition:border-color .15s, background-color .15s, box-shadow .15s; }
+    .card.drag-active { border:2px dashed #2563eb; background:rgba(37,99,235,.12); box-shadow:0 0 0 4px rgba(37,99,235,.16); }
+    .card-title { display:block; margin-bottom:10px; font-weight:700; }
+    .card-header { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }
+    .card-header .card-title { margin-bottom:0; }
+    #qr-section { text-align:center; }
+    #qrcode { display:inline-flex; justify-content:center; align-items:center; background:#fff; padding:12px; border-radius:9px; min-width:204px; min-height:204px; margin:12px 0; }
+    #qrcode img, #qrcode canvas { max-width:100%; height:auto; }
+    textarea { width:100%; min-height:130px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:9px; padding:12px; font-size:1rem; resize:vertical; margin:8px 0 12px; }
+    textarea:focus, button:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+    .row { display:flex; gap:9px; flex-wrap:wrap; align-items:center; }
+    button,.file-label { display:inline-flex; justify-content:center; align-items:center; gap:7px; background:var(--accent); color:#082f49; border:0; border-radius:9px; padding:10px 14px; font-weight:700; font-size:.9rem; cursor:pointer; transition:background .15s,transform .15s; }
+    button:hover,.file-label:hover { background:var(--accent-hover); color:white; }
+    button:active,.file-label:active { transform:translateY(1px); }
+    button:disabled { opacity:.5; cursor:not-allowed; transform:none; }
+    button.secondary { background:#334155; color:var(--text); }
+    button.secondary:hover { background:#475569; }
+    button.danger { background:#7f1d1d; color:#fecaca; }
+    button.danger:hover { background:#991b1b; }
+    input[type=file] { display:none; }
+    label.toggle { display:flex; align-items:flex-start; gap:9px; font-size:.86rem; color:#cbd5e1; cursor:pointer; margin:2px 0 14px; line-height:1.4; }
+    label.toggle input { margin-top:3px; accent-color:var(--accent); }
+    .feed-item { background:var(--bg); border:1px solid var(--border); border-radius:9px; padding:13px; margin-top:10px; overflow-wrap:anywhere; }
+    .feed-meta { font-size:.75rem; color:var(--muted); margin-bottom:7px; }
+    .feed-content { white-space:pre-wrap; line-height:1.5; }
+    .feed-actions { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+    .feed-actions button { padding:7px 10px; font-size:.8rem; }
+    .progress { font-size:.84rem; color:var(--accent); margin-top:10px; min-height:1.2em; overflow-wrap:anywhere; }
+    .progress.error { color:var(--danger); font-weight:600; }
+    .badge.error { background:rgba(251,113,133,.16); color:var(--danger); }
+    .hint { color:var(--muted); font-size:.8rem; line-height:1.5; margin:10px 0 0; }
+    .empty { color:var(--muted); font-size:.88rem; margin:8px 0 0; }
+    .room-link { font-size:.76rem; color:var(--muted); overflow-wrap:anywhere; margin:8px auto 0; max-width:100%; }
+    .file-preview { max-width:100%; max-height:260px; border-radius:7px; margin-top:8px; display:block; }
+    .notice { border-left:3px solid var(--accent); padding:9px 11px; background:rgba(56,189,248,.07); border-radius:5px; color:#cbd5e1; font-size:.8rem; line-height:1.5; margin-top:12px; }
+    @media (max-width:480px) { body{padding:18px 12px}.card{padding:15px}.row > button,.row > .file-label{flex:1 1 auto} }
+    @media print {
+      body > main, body > section, body > footer { display:none !important; }
+      div[aria-hidden="true"] { position:static !important; left:0 !important; top:0 !important; width:100% !important; z-index:auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>QrFlyLink P2P</h1>
+      <p class="subtitle">Private, direct device-to-device context and file sharing</p>
+      <div id="status" class="badge" role="status" aria-live="polite">Starting QrFlyLink…</div>
+    </header>
+
+    <section id="qr-section" class="card">
+      <strong class="card-title">Pair another device</strong>
+      <p id="qr-subtitle" class="subtitle">Scan this QR code with the other device, or share the room link.</p>
+      <div id="qr-wrapper"><div id="qrcode" aria-label="Room pairing QR code"></div></div>
+      <div class="row" style="justify-content:center">
+        <button id="toggle-qr-btn" class="secondary" type="button" style="display:none;">Show Pairing QR</button>
+        <button id="copy-link-btn" class="secondary" type="button">Copy Room Link</button>
+        <button id="new-room-btn" class="secondary" type="button">New Room</button>
+      </div>
+      <div id="room-link" class="room-link"></div>
+    </section>
+
+    <section id="send-card" class="card">
+      <strong class="card-title">Send notes or files</strong>
+      <textarea id="prompt-input" placeholder="Enter or paste text, AI context, or notes — or drag &amp; drop / Ctrl+V images, PDFs, or videos here…" aria-label="Text to send"></textarea>
+      <label class="toggle">
+        <input type="checkbox" id="sanitize-toggle" checked />
+        <span><strong>Auto-redact sensitive information</strong><br>Redacts common email addresses, phone numbers and API-key patterns on this device before sending.</span>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" id="print-only-toggle" />
+        <span><strong>Print-Only Mode (No Download)</strong><br>Send file only for printing—hides download on receiver, auto-wipes after print, and lets you remotely wipe anytime.</span>
+      </label>
+      <div class="row">
+        <button id="send-text-btn" type="button">Send Text</button>
+        <label class="file-label" for="file-input">＋ Send PDF / Images / Files</label>
+        <input type="file" id="file-input" multiple />
+      </div>
+      <div id="transfer-status" class="progress" role="status" aria-live="polite"></div>
+      <p class="hint">Files are transferred directly between connected browsers. Large files may take time and require both devices to remain online.</p>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <strong class="card-title">Received context & files</strong>
+        <button id="clear-feed-btn" class="secondary" type="button" style="padding:6px 11px;font-size:.8rem;">Clear</button>
+      </div>
+      <p class="hint" style="margin-top:-4px">Items in this feed are held in browser memory only. They are cleared when this page is closed or refreshed.</p>
+      <div id="feed" aria-live="polite">
+        <p id="empty-feed" class="empty">Nothing received yet. Pair two devices and send a message or file.</p>
+      </div>
+    </section>
+
+  </main>
+
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const statusEl = $('status');
+    const feedEl = $('feed');
+    const transferStatusEl = $('transfer-status');
+    function setTransferStatus(msg, isError = false) {
+      transferStatusEl.textContent = msg;
+      transferStatusEl.classList.toggle('error', Boolean(msg && isError));
+    }
+    const qrSection = $('qr-section');
+    const qrWrapper = $('qr-wrapper');
+    const qrSubtitle = $('qr-subtitle');
+    const toggleQrBtn = $('toggle-qr-btn');
+    const sendCard = $('send-card');
+    let qrManualOverride = null;
+    let room;
+    let textAction;
+    let fileAction;
+    let fileMetaAction;
+    let roomId;
+    let password;
+    let shareUrl = '';
+    const objectUrls = new Set();
+    const feedItems = [];
+    const pendingFileMeta = new Map();
+    const printOnlyStore = new Map();
+    const receiverFileStore = new Map();
+    const senderWipeRegistry = new Map();
+    const peerLastSeen = new Map();
+    let heartbeatTimer = null;
+
+    function getActivePeerIds() {
+      if (!room || typeof room.getPeers !== 'function') return [];
+      const now = Date.now();
+      return Object.keys(room.getPeers()).filter((peerId) => {
+        if (!peerLastSeen.has(peerId)) return true;
+        return (now - peerLastSeen.get(peerId)) <= 7000;
+      });
+    }
+    let ctrlAction;
+    const MIME_TO_EXT = {
+      'image/jpeg': '.jpg',
+      'image/jpg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/gif': '.gif',
+      'application/pdf': '.pdf',
+      'video/mp4': '.mp4',
+      'video/quicktime': '.mov',
+      'video/webm': '.webm',
+      'audio/mpeg': '.mp3',
+      'audio/mp4': '.m4a',
+      'audio/wav': '.wav',
+      'audio/ogg': '.ogg',
+      'audio/aac': '.aac',
+      'application/zip': '.zip',
+      'text/plain': '.txt'
+    };
+    const EXT_TO_MIME = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.pdf': 'application/pdf',
+      '.mp4': 'video/mp4',
+      '.mov': 'video/quicktime',
+      '.webm': 'video/webm',
+      '.mp3': 'audio/mpeg',
+      '.m4a': 'audio/mp4',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.aac': 'audio/aac',
+      '.zip': 'application/zip',
+      '.txt': 'text/plain'
+    };
+
+    function sanitizeText(raw) {
+      return raw
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]')
+        .replace(/\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,})\b/g, '[REDACTED_API_KEY]')
+        .replace(/\b(?:AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, '[REDACTED_API_KEY]')
+        .replace(/\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]')
+        .replace(/(?:\+44\s?7\d{3}|\(?07\d{3}\)?)\s?\d{3}\s?\d{3}\b/g, '[REDACTED_PHONE]')
+        .replace(/\+44\s?(?:0\s?)?\d{2,4}[-.\s]?\d{3,4}[-.\s]?\d{3,4}\b/g, '[REDACTED_PHONE]');
+    }
+
+    function timeNow() {
+      return new Date().toLocaleTimeString();
+    }
+
+    function inferMimeFromName(name) {
+      const cleanName = String(name || '');
+      const lastDot = cleanName.lastIndexOf('.');
+      if (lastDot <= 0 || lastDot >= cleanName.length - 1) return '';
+      const ext = cleanName.slice(lastDot).toLowerCase();
+      return EXT_TO_MIME[ext] || '';
+    }
+
+    function detectMimeFromMagicBytes(bytes) {
+      if (!bytes || bytes.length < 4) return '';
+      if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return 'image/jpeg';
+      if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return 'image/png';
+      if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+      if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'application/pdf';
+      if (bytes[0] === 0x50 && bytes[1] === 0x4B && (bytes[2] === 0x03 || bytes[2] === 0x05)) return 'application/zip';
+      if (bytes.length >= 12 &&
+          bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+          bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+        return 'image/webp';
+      }
+      if (bytes.length >= 12 &&
+          bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+        const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+        if (brand === 'qt  ') return 'video/quicktime';
+        if (brand === 'M4A ') return 'audio/mp4';
+        return 'video/mp4';
+      }
+      if (bytes[0] === 0x1A && bytes[1] === 0x45 && bytes[2] === 0xDF && bytes[3] === 0xA3) return 'video/webm';
+      if (bytes[0] === 0x4F && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return 'audio/ogg';
+      return '';
+    }
+
+    function ensureFilenameExtension(name, mimeType) {
+      const cleanName = String(name || 'received-file').replace(/[\\/:*?"<>|]/g, '_');
+      const lastDot = cleanName.lastIndexOf('.');
+      const hasExt = lastDot > 0 && lastDot < cleanName.length - 1;
+      if (hasExt) return cleanName;
+      const normalizedMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+      const fallbackExt = MIME_TO_EXT[normalizedMime] || '';
+      return fallbackExt ? `${cleanName}${fallbackExt}` : cleanName;
+    }
+
+    function purgePrintOnlyEntry(fileId) {
+      const rec = printOnlyStore.get(fileId);
+      if (!rec) return null;
+      if (rec.url) {
+        URL.revokeObjectURL(rec.url);
+        objectUrls.delete(rec.url);
+      }
+      if (rec.iframe && rec.iframe.parentNode) {
+        rec.iframe.remove();
+      }
+      printOnlyStore.delete(fileId);
+      return rec;
+    }
+
+    function purgeReceiverFileEntry(fileId) {
+      const poRec = purgePrintOnlyEntry(fileId);
+      const rec = receiverFileStore.get(fileId);
+      if (rec) {
+        if (rec.url) {
+          URL.revokeObjectURL(rec.url);
+          objectUrls.delete(rec.url);
+        }
+        if (rec.iframe && rec.iframe.parentNode) {
+          rec.iframe.remove();
+        }
+        receiverFileStore.delete(fileId);
+      }
+      return poRec || rec;
+    }
+
+    function clearFeed() {
+      for (const fileId of Array.from(printOnlyStore.keys())) {
+        purgePrintOnlyEntry(fileId);
+      }
+      for (const fileId of Array.from(receiverFileStore.keys())) {
+        purgeReceiverFileEntry(fileId);
+      }
+      senderWipeRegistry.clear();
+      for (const url of objectUrls) {
+        URL.revokeObjectURL(url);
+      }
+      objectUrls.clear();
+      feedItems.length = 0;
+      pendingFileMeta.clear();
+      feedEl.innerHTML = '<p id="empty-feed" class="empty">Nothing received yet. Pair two devices and send a message or file.</p>';
+    }
+
+    function addFeedItem(entry) {
+      const { meta, text, file, imageUrl, printOnly, fileId, sentPrintOnly, sentFile } = entry;
+      feedItems.unshift(entry);
+      const empty = $('empty-feed');
+      if (empty) empty.remove();
+
+      const item = document.createElement('article');
+      item.className = 'feed-item';
+      if (fileId) item.dataset.fileId = fileId;
+
+      const metaEl = document.createElement('div');
+      metaEl.className = 'feed-meta';
+      metaEl.textContent = meta;
+      item.appendChild(metaEl);
+
+      if (text !== undefined) {
+        const content = document.createElement('div');
+        content.className = 'feed-content';
+        content.textContent = text;
+        item.appendChild(content);
+
+        if ((sentPrintOnly || sentFile) && fileId) {
+          const actions = document.createElement('div');
+          actions.className = 'feed-actions';
+          const wipeBtn = document.createElement('button');
+          wipeBtn.type = 'button';
+          wipeBtn.className = 'danger';
+          wipeBtn.textContent = '🗑️ Wipe from Receiver';
+          wipeBtn.addEventListener('click', async () => {
+            wipeBtn.disabled = true;
+            try {
+              if (ctrlAction) await ctrlAction.send({ type: 'REMOTE_WIPE', fileId });
+              wipeBtn.textContent = 'Wiped from Receiver ✓';
+              content.textContent = 'File wiped from receiver memory.';
+            } catch (err) {
+              console.error(err);
+              wipeBtn.disabled = false;
+              setTransferStatus('Could not send remote wipe signal.', true);
+            }
+          });
+          actions.appendChild(wipeBtn);
+          item.appendChild(actions);
+          const pendingPeers = new Set(entry.targetPeers || []);
+          const totalPeers = (entry.targetPeers || []).length;
+          const printedPeers = new Set();
+          senderWipeRegistry.set(fileId, { wipeBtn, content, pendingPeers, printedPeers, totalPeers });
+        } else {
+          const actions = document.createElement('div');
+          actions.className = 'feed-actions';
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.textContent = 'Copy Raw';
+          copyBtn.addEventListener('click', () => copyText(text));
+          const xmlBtn = document.createElement('button');
+          xmlBtn.type = 'button';
+          xmlBtn.className = 'secondary';
+          xmlBtn.textContent = 'Copy XML Context';
+          xmlBtn.addEventListener('click', () => copyText('<context>\n' + text + '\n</context>'));
+          actions.append(copyBtn, xmlBtn);
+          if (/^https?:\/\/[^\s]+$/i.test(text.trim())) {
+            const openLink = document.createElement('a');
+            openLink.href = text.trim();
+            openLink.target = '_blank';
+            openLink.rel = 'noopener noreferrer';
+            openLink.textContent = 'Open Link ↗';
+            openLink.style.cssText = 'color:#7dd3fc;font-weight:700;align-self:center;margin-left:6px;';
+            actions.appendChild(openLink);
+          }
+          item.appendChild(actions);
+        }
+      }
+
+      if (file) {
+        const triggerPrintFlow = async (onCompleteCallback, disableBtnEl) => {
+          const rec = fileId ? printOnlyStore.get(fileId) : null;
+          const activeUrl = rec ? rec.url : imageUrl;
+          if (!activeUrl) return;
+          if (disableBtnEl) disableBtnEl.disabled = true;
+
+          const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+          const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+
+          let cleaned = false;
+          let iframe = null;
+
+          const finalizeAfterPrint = async () => {
+            if (cleaned) return;
+            cleaned = true;
+            if (printOnly && fileId) {
+              purgePrintOnlyEntry(fileId);
+            }
+            if (iframe && iframe.parentNode) {
+              iframe.remove();
+            }
+            if (typeof onCompleteCallback === 'function') {
+              await onCompleteCallback();
+            }
+            if (printOnly && ctrlAction && fileId) {
+              try { await ctrlAction.send({ type: 'PRINT_COMPLETED', fileId }); } catch (e) { console.warn(e); }
+            }
+          };
+
+          if (isPdf && isMobileBrowser) {
+            const printStage = document.createElement('div');
+            printStage.setAttribute('aria-hidden', 'true');
+            printStage.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;background:#fff;color:#000;z-index:-1;';
+            document.body.appendChild(printStage);
+
+            let printTriggered = false;
+            const runStagePrint = () => {
+              if (printTriggered) return;
+              printTriggered = true;
+              const onAfter = () => {
+                window.removeEventListener('afterprint', onAfter);
+                if (printStage.parentNode) printStage.remove();
+                finalizeAfterPrint();
+              };
+              window.addEventListener('afterprint', onAfter, { once: true });
+              try {
+                window.focus();
+                window.print();
+              } catch (err) {
+                console.warn('Mobile print failed:', err);
+              }
+              setTimeout(onAfter, 60000);
+            };
+
+            (async () => {
+              try {
+                const pdfjsLib = await import('https://esm.sh/pdfjs-dist@4.6.82/build/pdf.mjs');
+                if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
+                  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@4.6.82/build/pdf.worker.mjs';
+                }
+                const resp = await fetch(activeUrl);
+                const buf = await resp.arrayBuffer();
+                const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+                for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+                  const page = await pdfDoc.getPage(pageNum);
+                  const viewport = page.getViewport({ scale: 1.5 });
+                  const canvas = document.createElement('canvas');
+                  canvas.width = viewport.width;
+                  canvas.height = viewport.height;
+                  canvas.style.cssText = 'display:block;width:100%;height:auto;page-break-after:always;';
+                  const ctx = canvas.getContext('2d');
+                  await page.render({ canvasContext: ctx, viewport }).promise;
+                  printStage.appendChild(canvas);
+                }
+              } catch (pdfErr) {
+                console.warn('PDF canvas render fallback:', pdfErr);
+                const msg = document.createElement('p');
+                msg.textContent = `Print File: ${file.name}`;
+                printStage.appendChild(msg);
+              }
+              runStagePrint();
+            })();
+            return;
+          }
+
+          iframe = document.createElement('iframe');
+          iframe.style.cssText = 'position:fixed;width:1px;height:1px;left:-9999px;top:0;border:0;opacity:0.01;pointer-events:none;';
+          iframe.src = isPdf ? `${activeUrl}#toolbar=0&navpanes=0` : activeUrl;
+          if (rec) rec.iframe = iframe;
+          document.body.appendChild(iframe);
+
+          let triggeredPrint = false;
+          const triggerIframePrint = () => {
+            if (triggeredPrint) return;
+            triggeredPrint = true;
+            try {
+              const win = iframe.contentWindow;
+              if (win) {
+                win.addEventListener('afterprint', finalizeAfterPrint, { once: true });
+                win.focus();
+                win.print();
+                return;
+              }
+            } catch (err) {
+              console.warn('Iframe print error:', err);
+            }
+            try {
+              window.focus();
+              window.print();
+            } catch (err2) {
+              console.warn('Window print fallback error:', err2);
+            }
+          };
+
+          iframe.onload = () => {
+            setTimeout(triggerIframePrint, 250);
+            setTimeout(finalizeAfterPrint, 60000);
+          };
+
+          setTimeout(() => {
+            if (!triggeredPrint) triggerIframePrint();
+          }, 1500);
+        };
+
+        if (printOnly) {
+          const bodyWrap = document.createElement('div');
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.style.marginTop = '0';
+          badge.textContent = '🖨️ Print-Only';
+          bodyWrap.appendChild(badge);
+
+          const actions = document.createElement('div');
+          actions.className = 'feed-actions';
+
+          if (imageUrl && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
+            const printFileBtn = document.createElement('button');
+            printFileBtn.type = 'button';
+            printFileBtn.textContent = 'Print';
+            printFileBtn.addEventListener('click', () => {
+              triggerPrintFlow(() => {
+                bodyWrap.innerHTML = '<div class="feed-content">Printed &amp; wiped from memory</div>';
+              }, printFileBtn);
+            });
+            actions.appendChild(printFileBtn);
+          } else {
+            const unsupportedNote = document.createElement('div');
+            unsupportedNote.className = 'hint';
+            unsupportedNote.textContent = 'Format not supported for browser printing.';
+            actions.appendChild(unsupportedNote);
+          }
+
+          bodyWrap.appendChild(actions);
+          item.appendChild(bodyWrap);
+
+          if (fileId && printOnlyStore.has(fileId)) {
+            printOnlyStore.get(fileId).bodyWrap = bodyWrap;
+          }
+        } else {
+          const bodyWrap = document.createElement('div');
+          if (imageUrl && file.type.startsWith('image/')) {
+            const img = document.createElement('img');
+            img.src = imageUrl;
+            img.alt = file.name;
+            img.className = 'file-preview';
+            bodyWrap.appendChild(img);
+          }
+          const actions = document.createElement('div');
+          actions.className = 'feed-actions';
+          const download = document.createElement('a');
+          download.href = imageUrl;
+          download.download = file.name;
+          download.textContent = 'Download ' + file.name;
+          download.style.color = '#7dd3fc';
+          download.style.fontWeight = '700';
+          download.style.alignSelf = 'center';
+          actions.appendChild(download);
+          if (imageUrl && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
+            const printBtn = document.createElement('button');
+            printBtn.type = 'button';
+            printBtn.className = 'secondary';
+            printBtn.textContent = 'Print';
+            printBtn.onclick = () => triggerPrintFlow(null, null);
+            actions.appendChild(printBtn);
+          }
+          bodyWrap.appendChild(actions);
+          item.appendChild(bodyWrap);
+
+          if (fileId && receiverFileStore.has(fileId)) {
+            receiverFileStore.get(fileId).bodyWrap = bodyWrap;
+          }
+        }
+      }
+
+      feedEl.prepend(item);
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        setTransferStatus('Copied to clipboard.');
+      } catch {
+        setTransferStatus('Clipboard access was blocked by this browser.', true);
+      }
+      setTimeout(() => { if (transferStatusEl.textContent.startsWith('Copied')) setTransferStatus(''); }, 2200);
+    }
+
+    function syncQrVisibility(peerCount) {
+      if (peerCount > 0) {
+        toggleQrBtn.style.display = '';
+        const shouldShow = qrManualOverride === true;
+        qrWrapper.style.display = shouldShow ? '' : 'none';
+        qrSubtitle.style.display = shouldShow ? '' : 'none';
+        toggleQrBtn.textContent = shouldShow ? 'Hide Pairing QR' : 'Show Pairing QR';
+      } else {
+        qrManualOverride = null;
+        toggleQrBtn.style.display = 'none';
+        qrWrapper.style.display = '';
+        qrSubtitle.style.display = '';
+      }
+    }
+
+    function updatePeerStatus() {
+      const activePeers = room ? getActivePeerIds() : [];
+      const count = activePeers.length;
+      const activeSet = new Set(activePeers);
+      for (const entry of senderWipeRegistry.values()) {
+        if (entry.pendingPeers) {
+          for (const pid of Array.from(entry.pendingPeers)) {
+            if (!activeSet.has(pid)) {
+              entry.pendingPeers.delete(pid);
+            }
+          }
+          if (entry.pendingPeers.size === 0 && entry.printedPeers && entry.printedPeers.size > 0) {
+            entry.wipeBtn.disabled = true;
+            entry.wipeBtn.style.display = 'none';
+            entry.content.textContent = 'Printed & wiped on active receivers ✓';
+          }
+        }
+      }
+      if (count === 1) {
+        statusEl.textContent = 'Connected — 1 peer linked';
+        statusEl.classList.add('connected');
+        statusEl.classList.remove('warning', 'error');
+      } else if (count > 1) {
+        statusEl.textContent = `Connected — ${count} peers linked (Multiple devices in room)`;
+        statusEl.classList.add('warning');
+        statusEl.classList.remove('connected', 'error');
+      } else {
+        statusEl.textContent = 'Waiting for peer device…';
+        statusEl.classList.remove('connected', 'warning', 'error');
+      }
+      syncQrVisibility(count);
+    }
+
+    function bindEvent(target, methodName, handler) {
+      if (!target || typeof target[methodName] !== 'function') return;
+      target[methodName](handler);
+    }
+
+    function renderQr() {
+      const qr = $('qrcode');
+      qr.innerHTML = '';
+
+      if (typeof QRCode !== 'undefined') {
+        try {
+          new QRCode(qr, {
+            text: shareUrl,
+            width: 180,
+            height: 180,
+            colorDark: '#0f172a',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.L
+          });
+        } catch (err) {
+          console.warn('Local QRCode render error:', err);
+          qr.textContent = 'QR preview unavailable. Use Copy Room Link below.';
+        }
+      } else {
+        qr.textContent = 'QR preview unavailable. Use Copy Room Link below.';
+      }
+    }
+
+    function setRoomCredentials(existingRoom = null, existingKey = null) {
+      roomId = existingRoom || crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+      password = existingKey || crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+      const url = new URL(window.location.origin + window.location.pathname);
+      const hashParams = new URLSearchParams();
+      hashParams.set('room', roomId);
+      hashParams.set('key', password);
+      url.hash = hashParams.toString();
+      window.history.replaceState(null, '', url);
+      shareUrl = url.href;
+      qrSection.style.display = '';
+      $('room-link').textContent = shareUrl;
+      renderQr();
+    }
+
+    async function loadTrystero() {
+      const cdns = [
+        'https://cdn.jsdelivr.net/npm/trystero@0.27.0/+esm',
+        'https://esm.sh/trystero@0.27.0'
+      ];
+      for (const cdn of cdns) {
+        try {
+          const mod = await import(cdn);
+          if (mod && typeof mod.joinRoom === 'function') return mod.joinRoom;
+        } catch (err) {
+          console.warn(`Failed to load Trystero from ${cdn}:`, err);
+        }
+      }
+      throw new Error('Could not load P2P library from CDNs.');
+    }
+
+    async function startRoom() {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (room && typeof room.leave === 'function') {
+        try { await room.leave(); } catch (err) { console.warn(err); }
+      }
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const searchParams = new URLSearchParams(window.location.search);
+      const incomingRoom = hashParams.get('room') || searchParams.get('room');
+      const incomingKey = hashParams.get('key') || searchParams.get('key');
+
+      if (incomingRoom && incomingKey) {
+        setRoomCredentials(incomingRoom, incomingKey);
+      } else {
+        setRoomCredentials();
+      }
+
+      statusEl.textContent = 'Connecting to room…';
+      const joinRoom = await loadTrystero();
+      room = joinRoom({ appId: 'qrflylink-p2p-v1', password }, roomId);
+
+      const textChannel = room.makeAction('ai-text');
+      const fileChannel = room.makeAction('ai-file');
+      const fileMetaChannel = room.makeAction('ai-file-meta');
+      const ctrlChannel = room.makeAction('ai-ctrl');
+
+      const [sendTextAction, getTextAction] = Array.isArray(textChannel)
+        ? textChannel
+        : [textChannel, textChannel];
+      const [sendFileAction, getFileAction] = Array.isArray(fileChannel)
+        ? fileChannel
+        : [fileChannel, fileChannel];
+      const [sendFileMetaAction, getFileMetaAction] = Array.isArray(fileMetaChannel)
+        ? fileMetaChannel
+        : [fileMetaChannel, fileMetaChannel];
+      const [sendCtrlAction, getCtrlAction] = Array.isArray(ctrlChannel)
+        ? ctrlChannel
+        : [ctrlChannel, ctrlChannel];
+
+      textAction = {
+        send: async (data) => {
+          if (typeof sendTextAction === 'function') return sendTextAction(data);
+          if (sendTextAction && typeof sendTextAction.send === 'function') return sendTextAction.send(data);
+          throw new Error('Text action sender unavailable.');
+        }
+      };
+
+      fileMetaAction = {
+        send: async (data) => {
+          if (typeof sendFileMetaAction === 'function') return sendFileMetaAction(data);
+          if (sendFileMetaAction && typeof sendFileMetaAction.send === 'function') return sendFileMetaAction.send(data);
+        }
+      };
+
+      ctrlAction = {
+        send: async (data) => {
+          if (typeof sendCtrlAction === 'function') return sendCtrlAction(data);
+          if (sendCtrlAction && typeof sendCtrlAction.send === 'function') return sendCtrlAction.send(data);
+        }
+      };
+
+      fileAction = {
+        send: async (file, opts) => {
+          if (typeof sendFileAction === 'function') return sendFileAction(file, null, opts?.metadata, opts?.onProgress);
+          if (sendFileAction && typeof sendFileAction.send === 'function') return sendFileAction.send(file, opts);
+          throw new Error('File action sender unavailable.');
+        }
+      };
+
+      bindEvent(room, 'onPeerJoin', (peerId) => {
+        if (peerId) peerLastSeen.set(peerId, Date.now());
+        updatePeerStatus();
+      });
+      bindEvent(room, 'onPeerLeave', (peerId) => {
+        if (peerId) peerLastSeen.delete(peerId);
+        updatePeerStatus();
+      });
+      bindEvent(room, 'onError', (err) => {
+        console.warn('QrFlyLink peer/relay event:', err);
+      });
+
+      const onTextMessage = (payload) => {
+        if (!payload || typeof payload.text !== 'string') return;
+        addFeedItem({ meta: `Received • ${payload.time || timeNow()}`, text: payload.text });
+      };
+      if (typeof getTextAction === 'function') {
+        getTextAction(onTextMessage);
+      } else {
+        bindEvent(getTextAction, 'onMessage', onTextMessage);
+      }
+
+      const onFileMetaMessage = (payload, peerId) => {
+        if (!payload || typeof payload !== 'object') return;
+        const key = String(peerId || 'default');
+        const queue = pendingFileMeta.get(key) || [];
+        queue.push(payload);
+        pendingFileMeta.set(key, queue);
+      };
+      if (typeof getFileMetaAction === 'function') {
+        getFileMetaAction(onFileMetaMessage);
+      } else {
+        bindEvent(getFileMetaAction, 'onMessage', onFileMetaMessage);
+      }
+
+      const onCtrlMessage = (payload, peerId) => {
+        if (peerId) peerLastSeen.set(peerId, Date.now());
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.type === 'PING') return;
+        if (payload.type === 'PEER_LEAVING') {
+          if (peerId) {
+            peerLastSeen.delete(peerId);
+            updatePeerStatus();
+          }
+          return;
+        }
+        if (!payload.fileId) return;
+        if (payload.type === 'REMOTE_WIPE') {
+          const rec = purgeReceiverFileEntry(payload.fileId);
+          if (rec && rec.bodyWrap) {
+            rec.bodyWrap.innerHTML = '<div class="feed-content">🗑️ Wiped remotely by sender</div>';
+          } else {
+            const cardEl = feedEl.querySelector(`[data-file-id="${CSS.escape(String(payload.fileId))}"]`);
+            if (cardEl) {
+              const bodyDiv = cardEl.querySelector('div:not(.feed-meta)');
+              if (bodyDiv) {
+                bodyDiv.innerHTML = '<div class="feed-content">🗑️ Wiped remotely by sender</div>';
+              }
+            }
+          }
+        } else if (payload.type === 'PRINT_COMPLETED') {
+          const entry = senderWipeRegistry.get(payload.fileId);
+          if (entry) {
+            const senderPeerId = String(peerId || '');
+            if (senderPeerId) {
+              entry.printedPeers.add(senderPeerId);
+              entry.pendingPeers.delete(senderPeerId);
+            }
+            if (entry.pendingPeers.size === 0) {
+              entry.wipeBtn.disabled = true;
+              entry.wipeBtn.style.display = 'none';
+              entry.content.textContent = 'Printed & wiped on all receivers ✓';
+            } else {
+              entry.wipeBtn.style.display = '';
+              entry.wipeBtn.disabled = false;
+              entry.content.textContent = `Printed by ${entry.printedPeers.size}/${entry.totalPeers} receivers — ${entry.pendingPeers.size} remaining…`;
+            }
+          }
+        }
+      };
+      if (typeof getCtrlAction === 'function') {
+        getCtrlAction(onCtrlMessage);
+      } else {
+        bindEvent(getCtrlAction, 'onMessage', onCtrlMessage);
+      }
+
+      if (getFileAction && typeof getFileAction === 'object') {
+        bindEvent(getFileAction, 'onReceive', ({ byteLength, metadata } = {}) => {
+          const maxBytes = 100 * 1024 * 1024;
+          if (byteLength > maxBytes) {
+            setTransferStatus('Incoming file rejected: maximum allowed size is 100 MB.', true);
+            return false;
+          }
+          setTransferStatus(`Incoming ${metadata?.name || 'file'}…`);
+          return true;
+        });
+
+        bindEvent(getFileAction, 'onReceiveProgress', (pct, { metadata } = {}) => {
+          setTransferStatus(`Receiving ${metadata?.name || 'file'}: ${Math.round(pct * 100)}%`);
+        });
+      }
+
+      const onFileComplete = async (bytesOrBlob, peerIdOrMeta, maybeMeta) => {
+        let meta = (maybeMeta && typeof maybeMeta === 'object')
+          ? maybeMeta
+          : (peerIdOrMeta && typeof peerIdOrMeta === 'object' ? peerIdOrMeta : null);
+        const peerKey = typeof peerIdOrMeta === 'string' ? peerIdOrMeta : 'default';
+        let queue = pendingFileMeta.get(peerKey) || pendingFileMeta.get('default');
+        if (!queue || queue.length === 0) {
+          for (const q of pendingFileMeta.values()) {
+            if (q && q.length > 0) { queue = q; break; }
+          }
+        }
+        if ((!meta || (!meta.name && !meta.type && !meta.printOnly)) && queue && queue.length > 0) {
+          meta = queue.shift();
+        }
+        meta = meta || {};
+
+        let headerBytes = null;
+        if (bytesOrBlob instanceof Blob) {
+          headerBytes = new Uint8Array(await bytesOrBlob.slice(0, 16).arrayBuffer());
+        } else if (bytesOrBlob instanceof ArrayBuffer) {
+          headerBytes = new Uint8Array(bytesOrBlob, 0, Math.min(16, bytesOrBlob.byteLength));
+        } else if (ArrayBuffer.isView(bytesOrBlob)) {
+          headerBytes = new Uint8Array(bytesOrBlob.buffer, bytesOrBlob.byteOffset, Math.min(16, bytesOrBlob.byteLength));
+        }
+
+        const rawMime = String(meta.type || bytesOrBlob?.type || '').split(';')[0].trim().toLowerCase();
+        const mimeType = (rawMime && rawMime !== 'application/octet-stream')
+          ? rawMime
+          : (inferMimeFromName(meta.name) || detectMimeFromMagicBytes(headerBytes) || 'application/octet-stream');
+        const name = ensureFilenameExtension(meta.name, mimeType);
+        const chunks = bytesOrBlob instanceof Blob ? [bytesOrBlob] : [bytesOrBlob];
+        const blob = new Blob(chunks, { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        objectUrls.add(url);
+        const file = { name, type: mimeType };
+        const isPrintOnly = Boolean(meta.printOnly);
+        const fileId = meta.fileId || null;
+        if (fileId) {
+          receiverFileStore.set(fileId, { url, iframe: null, bodyWrap: null });
+          if (isPrintOnly) {
+            printOnlyStore.set(fileId, { url, iframe: null, bodyWrap: null });
+          }
+        }
+        addFeedItem({
+          meta: `File received • ${name} • ${(blob.size / 1024).toFixed(1)} KB`,
+          file,
+          imageUrl: url,
+          printOnly: isPrintOnly,
+          fileId
+        });
+        setTransferStatus(`Received ${name} successfully.`);
+        setTimeout(() => { if (!transferStatusEl.classList.contains('error')) setTransferStatus(''); }, 3500);
+      };
+
+      if (typeof getFileAction === 'function') {
+        getFileAction(onFileComplete);
+      } else {
+        bindEvent(getFileAction, 'onMessage', onFileComplete);
+      }
+
+      updatePeerStatus();
+      heartbeatTimer = setInterval(() => {
+        const currentPeers = room && typeof room.getPeers === 'function' ? Object.keys(room.getPeers()) : [];
+        if (currentPeers.length > 0 && ctrlAction && typeof ctrlAction.send === 'function') {
+          ctrlAction.send({ type: 'PING' }).catch(() => {});
+        }
+        updatePeerStatus();
+      }, 3000);
+    }
+
+    $('send-text-btn').addEventListener('click', async () => {
+      const input = $('prompt-input');
+      let text = input.value.trim();
+      if (!text) {
+        setTransferStatus('Enter some text before sending.', true);
+        return;
+      }
+      if (!room || Object.keys(room.getPeers()).length === 0) {
+        setTransferStatus('No peer connected yet. Pair the other device first.', true);
+        return;
+      }
+      if ($('sanitize-toggle').checked) text = sanitizeText(text);
+
+      const button = $('send-text-btn');
+      button.disabled = true;
+      try {
+        await textAction.send({ text, time: timeNow() });
+        addFeedItem({ meta: `Sent • ${timeNow()}`, text });
+        input.value = '';
+        setTransferStatus('Text sent.');
+      } catch (err) {
+        console.error(err);
+        setTransferStatus(`Text could not be sent: ${err.message || 'connection error'}`, true);
+      } finally {
+        button.disabled = false;
+        setTimeout(() => { if (transferStatusEl.textContent === 'Text sent.') setTransferStatus(''); }, 2500);
+      }
+    });
+
+    async function sendFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      if (!room || Object.keys(room.getPeers()).length === 0) {
+        setTransferStatus('No peer connected yet. Pair the other device first.', true);
+        return;
+      }
+      const maxBytes = 100 * 1024 * 1024;
+      for (const file of files) {
+        if (file.size > maxBytes) {
+          setTransferStatus(`${file.name} is larger than the 100 MB limit and was skipped.`, true);
+          continue;
+        }
+        try {
+          const isPrintOnly = Boolean($('print-only-toggle')?.checked);
+          const effectiveMime = (file.type && file.type !== 'application/octet-stream')
+            ? file.type
+            : (inferMimeFromName(file.name) || 'application/octet-stream');
+          if (isPrintOnly) {
+            const allowedPrintMimes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+            const isAllowedPrintExt = /\.(pdf|jpe?g|png|webp|gif)$/i.test(file.name || '');
+            if (!allowedPrintMimes.has(effectiveMime.toLowerCase()) && !isAllowedPrintExt) {
+              setTransferStatus('Print-Only Mode only supports PDF and image files (JPG, PNG, WebP). Uncheck Print-Only Mode to send other file types.', true);
+              continue;
+            }
+          }
+          const fileId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          const fileMeta = {
+            name: file.name,
+            type: effectiveMime,
+            size: file.size,
+            fileId,
+            ...(isPrintOnly ? { printOnly: true } : {})
+          };
+          setTransferStatus(`Sending ${file.name}: 0%`);
+          await fileMetaAction.send(fileMeta);
+          await fileAction.send(file, {
+            metadata: fileMeta,
+            onProgress: (pct) => {
+              setTransferStatus(`Sending ${file.name}: ${Math.round(pct * 100)}%`);
+            }
+          });
+          addFeedItem({
+            meta: `File sent • ${file.name} • ${(file.size / 1024).toFixed(1)} KB`,
+            text: isPrintOnly
+              ? 'Sent as Print-Only. Receiver sees only Print (no Download).'
+              : 'Transfer completed on this device. The recipient can view, download, or print the file from their received feed.',
+            sentPrintOnly: isPrintOnly,
+            sentFile: true,
+            fileId,
+            targetPeers: Object.keys(room.getPeers())
+          });
+          setTransferStatus(`Sent ${file.name} successfully.`);
+        } catch (err) {
+          console.error(err);
+          setTransferStatus(`Could not send ${file.name}: ${err.message || 'transfer failed'}`, true);
+        }
+      }
+    }
+
+    $('file-input').addEventListener('change', async (event) => {
+      const input = event.target;
+      const files = Array.from(input.files || []);
+      input.value = '';
+      await sendFiles(files);
+    });
+
+    let dragCounter = 0;
+
+    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach((eventName) => {
+      window.addEventListener(eventName, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    });
+
+    sendCard.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragCounter++;
+      sendCard.classList.add('drag-active');
+    });
+
+    sendCard.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    sendCard.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragCounter = Math.max(0, dragCounter - 1);
+      if (dragCounter === 0) {
+        sendCard.classList.remove('drag-active');
+      }
+    });
+
+    sendCard.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dragCounter = 0;
+      sendCard.classList.remove('drag-active');
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) {
+        await sendFiles(files);
+      }
+    });
+
+    document.addEventListener('paste', async (event) => {
+      const items = Array.from(event.clipboardData?.items || []);
+      const files = items
+        .filter((item) => item.kind === 'file')
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (files.length > 0) {
+        event.preventDefault();
+        await sendFiles(files);
+      }
+    });
+
+    toggleQrBtn.addEventListener('click', () => {
+      const isHidden = qrWrapper.style.display === 'none';
+      qrManualOverride = isHidden;
+      const count = room ? Object.keys(room.getPeers()).length : 0;
+      syncQrVisibility(count);
+      if (qrWrapper.style.display !== 'none' && shareUrl) renderQr();
+    });
+
+    $('clear-feed-btn').addEventListener('click', clearFeed);
+
+    $('copy-link-btn').addEventListener('click', () => copyText(shareUrl));
+    $('new-room-btn').addEventListener('click', async () => {
+      clearFeed();
+      setTransferStatus('');
+      window.history.replaceState(null, '', window.location.pathname);
+      startRoom().catch(showStartupError);
+    });
+
+    function showStartupError(err) {
+      console.error(err);
+      statusEl.textContent = 'Could not start QrFlyLink';
+      statusEl.classList.add('error');
+      setTransferStatus(err?.message || 'Check your internet connection and open this page from a modern browser using HTTPS.', true);
+    }
+
+    window.addEventListener('beforeunload', () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      for (const url of objectUrls) URL.revokeObjectURL(url);
+      if (ctrlAction && typeof ctrlAction.send === 'function') {
+        try { ctrlAction.send({ type: 'PEER_LEAVING' }); } catch (e) {}
+      }
+      if (room && typeof room.leave === 'function') room.leave();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && qrWrapper.style.display !== 'none' && shareUrl) {
+        renderQr();
+      }
+    });
+
+    startRoom().catch(showStartupError);
+  </script>
+
+  <footer class="container" style="margin-top:14px;">
+  <section aria-labelledby="how-it-works-heading">
+    <style>
+      .faq-item { border:1px solid var(--border); background:var(--bg); border-radius:9px; margin-bottom:8px; overflow:hidden; }
+      .faq-item:last-child { margin-bottom:0; }
+      .faq-item summary { list-style:none; cursor:pointer; padding:11px 13px; font-weight:650; font-size:.88rem; color:var(--text); display:flex; justify-content:space-between; align-items:center; gap:10px; }
+      .faq-item summary::-webkit-details-marker { display:none; }
+      .faq-item summary::after { content:"＋"; color:var(--accent); font-weight:700; flex-shrink:0; }
+      .faq-item[open] summary::after { content:"−"; }
+      .faq-item summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+      .faq-answer { margin:0; padding:9px 13px 12px; color:#cbd5e1; font-size:.85rem; line-height:1.55; border-top:1px solid rgba(51,65,85,.5); }
+    </style>
+
+    <div class="card">
+      <h2 id="how-it-works-heading" class="card-title" style="font-size:1.1rem;margin-top:0;">How QrFlyLink Works</h2>
+      <ol style="margin:0;padding-left:20px;color:#cbd5e1;font-size:.86rem;line-height:1.6;">
+        <li><strong>Scan &amp; Pair:</strong> Open on PC and scan the QR code with your phone to link browsers directly over encrypted WebRTC—no login or app required.</li>
+        <li><strong>Send Notes or Files:</strong> Share JPG/PNG images, PDFs, MP4 videos, links, or AI prompts with optional client-side auto-redaction.</li>
+        <li><strong>Zero Server Storage:</strong> Transfers stay strictly in browser memory and clear automatically when closed or refreshed.</li>
+      </ol>
+      <p class="hint" style="margin-top:11px;color:#cbd5e1;font-size:.84rem;"><strong>Abuse &amp; Support Contact:</strong> Need help or want to report misuse? Contact <a href="mailto:support@qrflylink.com" style="color:#7dd3fc;">support@qrflylink.com</a>.</p>
+    </div>
+
+    <div class="card" aria-labelledby="faq-heading">
+      <h2 id="faq-heading" class="card-title" style="font-size:1.1rem;margin-top:0;">Frequently Asked Questions</h2>
+      <details class="faq-item">
+        <summary>Is there a file size limit for P2P transfers?</summary>
+        <p class="faq-answer">Individual files up to 100 MB are supported directly browser-to-browser via WebRTC without cloud upload servers, provided both browser tabs remain open and have sufficient device memory.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Does QrFlyLink work between iPhone (iOS) and Windows/Mac?</summary>
+        <p class="faq-answer">Yes. QrFlyLink works seamlessly across Safari, Chrome, Edge, and Firefox on iOS, Android, Windows, and macOS with zero app installation required.</p>
+      </details>
+      <details class="faq-item">
+        <summary>What sensitive data does Auto-Redact hide before sending?</summary>
+        <p class="faq-answer">Auto-Redact scans text locally in your browser before transmission and automatically masks common API keys, tokens, email addresses, and phone numbers so private credentials never leave your device.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Is QrFlyLink free to use?</summary>
+        <p class="faq-answer">Yes—QrFlyLink is 100% free to use with no account creation, subscription fees, or daily transfer limits.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Can I send files to a print shop without saving them?</summary>
+        <p class="faq-answer">Yes—use <strong>Print-Only Mode</strong> to hide the download button, keep files out of the Downloads folder, auto-wipe after printing, and remotely wipe anytime. <em>(Note: Browsers cannot block screenshots or "Save as PDF" in the system print dialog, so only share with shops you trust.)</em></p>
+      </details>
+      <details class="faq-item">
+        <summary>Privacy Policy &amp; Security Architecture</summary>
+        <p class="faq-answer">QrFlyLink uses zero cookies, zero analytics, zero tracking scripts, and zero server-side file or message storage. Transfers occur browser-to-browser via encrypted WebRTC (DTLS/SRTP), with room credentials kept strictly in the URL fragment (<code>#room=...&amp;key=...</code>) so they are never sent to HTTP servers. Public relays (via Trystero) are used only for the initial WebRTC handshake, and direct WebRTC connections inherently expose peer IP addresses to the connected device.</p>
+      </details>
+    </div>
+  </section>
+  <p class="hint" style="text-align:center">
+    <strong>qrflylink.com</strong> • Zero server storage (browser memory only) • 
+    Only pair with devices you trust.
+  </p>
+  </footer>
+</body>
+</html>
