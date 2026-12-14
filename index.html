@@ -969,6 +969,10 @@
         const name = ensureFilenameExtension(meta.name, mimeType);
         const chunks = bytesOrBlob instanceof Blob ? [bytesOrBlob] : [bytesOrBlob];
         const blob = new Blob(chunks, { type: mimeType });
+        if (blob.size > 100 * 1024 * 1024) {
+          setTransferStatus('Incoming file rejected: maximum allowed size is 100 MB.', true);
+          return;
+        }
         const url = URL.createObjectURL(blob);
         objectUrls.add(url);
         const file = { name, type: mimeType };
@@ -1161,7 +1165,7 @@
     toggleQrBtn.addEventListener('click', () => {
       const isHidden = qrWrapper.style.display === 'none';
       qrManualOverride = isHidden;
-      const count = room ? Object.keys(room.getPeers()).length : 0;
+      const count = room ? getActivePeerIds().length : 0;
       syncQrVisibility(count);
       if (qrWrapper.style.display !== 'none' && shareUrl) renderQr();
     });
