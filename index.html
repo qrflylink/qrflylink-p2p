@@ -48,7 +48,7 @@
         "name": "Is there a file size limit for P2P transfers?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Individual files up to 100 MB are supported directly browser-to-browser via WebRTC without cloud upload servers, provided both browser tabs remain open and have sufficient device memory."
+          "text": "Individual files up to 500 MB are supported directly browser-to-browser via WebRTC without cloud upload servers, provided both browser tabs remain open and have sufficient available device RAM."
         }
       },
       {
@@ -166,7 +166,7 @@
 
     <section id="send-card" class="card">
       <strong class="card-title">Send notes or files</strong>
-      <textarea id="prompt-input" placeholder="Enter or paste text, AI context, or notes — or drag &amp; drop / Ctrl+V images, PDFs, or videos here…" aria-label="Text to send"></textarea>
+      <textarea id="prompt-input" placeholder="Enter or paste text, AI context, or notes — or drag &amp; drop files/folders or Ctrl+V images, PDFs, or videos here…" aria-label="Text to send"></textarea>
       <label class="toggle">
         <input type="checkbox" id="sanitize-toggle" checked />
         <span><strong>Auto-redact sensitive information</strong><br>Redacts common email addresses, phone numbers and API-key patterns on this device before sending.</span>
@@ -181,7 +181,7 @@
         <input type="file" id="file-input" multiple />
       </div>
       <div id="transfer-status" class="progress" role="status" aria-live="polite"></div>
-      <p class="hint">Files are transferred directly between connected browsers. Large files may take time and require both devices to remain online.</p>
+      <p class="hint">Files and entire folders (auto-zipped client-side) are transferred directly between connected browsers up to 500 MB. Large transfers require both devices to remain online and depend on available device RAM.</p>
     </section>
 
     <section class="card">
@@ -198,6 +198,18 @@
   </main>
 
   <script type="module">
+    import { zipSync } from 'https://esm.sh/fflate@0.8.2';
+
+    // Configure ICE servers for WebRTC NAT traversal.
+    // To add a TURN server for strict symmetric NATs/firewalls, append an entry like:
+    // { urls: 'turn:turn.example.com:3478', username: 'user', credential: 'password' }
+    const ICE_SERVERS = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' }
+    ];
+
+    const MAX_TRANSFER_BYTES = 500 * 1024 * 1024;
+
     const $ = (id) => document.getElementById(id);
     const statusEl = $('status');
     const feedEl = $('feed');
@@ -275,13 +287,26 @@
     };
 
     function sanitizeText(raw) {
-      return raw
-        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]')
-        .replace(/\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,})\b/g, '[REDACTED_API_KEY]')
-        .replace(/\b(?:AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, '[REDACTED_API_KEY]')
-        .replace(/\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]')
-        .replace(/(?:\+44\s?7\d{3}|\(?07\d{3}\)?)\s?\d{3}\s?\d{3}\b/g, '[REDACTED_PHONE]')
-        .replace(/\+44\s?(?:0\s?)?\d{2,4}[-.\s]?\d{3,4}[-.\s]?\d{3,4}\b/g, '[REDACTED_PHONE]');
+      let count = 0;
+      const rules = [
+        [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]'],
+        [/\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, '[REDACTED_API_KEY]'],
+        [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, '[REDACTED_TOKEN]'],
+        [/\bBearer\s+[A-Za-z0-9._-]{20,}\b/g, '[REDACTED_BEARER_TOKEN]'],
+        [/\b(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{30,})\b/g, '[REDACTED_API_KEY]'],
+        [/\b(?:AKIA[0-9A-Z]{16}|sk_live_[0-9a-zA-Z]{24,}|rk_live_[0-9a-zA-Z]{24,})\b/g, '[REDACTED_API_KEY]'],
+        [/\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b/g, '[REDACTED_PHONE]'],
+        [/(?:\+44\s?7\d{3}|\(?07\d{3}\)?)\s?\d{3}\s?\d{3}\b/g, '[REDACTED_PHONE]'],
+        [/\+44\s?(?:0\s?)?\d{2,4}[-.\s]?\d{3,4}[-.\s]?\d{3,4}\b/g, '[REDACTED_PHONE]']
+      ];
+      let text = raw;
+      for (const [pattern, replacement] of rules) {
+        text = text.replace(pattern, () => {
+          count++;
+          return replacement;
+        });
+      }
+      return { text, count };
     }
 
     function timeNow() {
@@ -409,6 +434,7 @@
             wipeBtn.disabled = true;
             try {
               if (ctrlAction) await ctrlAction.send({ type: 'REMOTE_WIPE', fileId });
+              senderWipeRegistry.delete(fileId);
               wipeBtn.textContent = 'Wiped from Receiver ✓';
               content.textContent = 'File wiped from receiver memory.';
             } catch (err) {
@@ -457,7 +483,6 @@
           if (disableBtnEl) disableBtnEl.disabled = true;
 
           const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-          const isMobileBrowser = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 
           let cleaned = false;
           let iframe = null;
@@ -479,7 +504,7 @@
             }
           };
 
-          if (isPdf && isMobileBrowser) {
+          if (isPdf) {
             const printStage = document.createElement('div');
             printStage.setAttribute('aria-hidden', 'true');
             printStage.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;background:#fff;color:#000;z-index:-1;';
@@ -499,7 +524,7 @@
                 window.focus();
                 window.print();
               } catch (err) {
-                console.warn('Mobile print failed:', err);
+                console.warn('PDF print failed:', err);
               }
               setTimeout(onAfter, 60000);
             };
@@ -537,7 +562,7 @@
 
           iframe = document.createElement('iframe');
           iframe.style.cssText = 'position:fixed;width:1px;height:1px;left:-9999px;top:0;border:0;opacity:0.01;pointer-events:none;';
-          iframe.src = isPdf ? `${activeUrl}#toolbar=0&navpanes=0` : activeUrl;
+          iframe.src = activeUrl;
           if (rec) rec.iframe = iframe;
           document.body.appendChild(iframe);
 
@@ -676,7 +701,7 @@
       const activePeers = room ? getActivePeerIds() : [];
       const count = activePeers.length;
       const activeSet = new Set(activePeers);
-      for (const entry of senderWipeRegistry.values()) {
+      for (const [fId, entry] of Array.from(senderWipeRegistry.entries())) {
         if (entry.pendingPeers) {
           for (const pid of Array.from(entry.pendingPeers)) {
             if (!activeSet.has(pid)) {
@@ -687,6 +712,7 @@
             entry.wipeBtn.disabled = true;
             entry.wipeBtn.style.display = 'none';
             entry.content.textContent = 'Printed & wiped on active receivers ✓';
+            senderWipeRegistry.delete(fId);
           }
         }
       }
@@ -772,10 +798,13 @@
       if (room && typeof room.leave === 'function') {
         try { await room.leave(); } catch (err) { console.warn(err); }
       }
-      const hashParams = new URLSearchParams(window.location.hash.slice(1));
       const searchParams = new URLSearchParams(window.location.search);
-      const incomingRoom = hashParams.get('room') || searchParams.get('room');
-      const incomingKey = hashParams.get('key') || searchParams.get('key');
+      if (searchParams.has('room') || searchParams.has('key')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+      }
+      const hashParams = new URLSearchParams(window.location.hash.slice(1));
+      const incomingRoom = hashParams.get('room');
+      const incomingKey = hashParams.get('key');
 
       if (incomingRoom && incomingKey) {
         setRoomCredentials(incomingRoom, incomingKey);
@@ -785,7 +814,7 @@
 
       statusEl.textContent = 'Connecting to room…';
       const joinRoom = await loadTrystero();
-      room = joinRoom({ appId: 'qrflylink-p2p-v1', password }, roomId);
+      room = joinRoom({ appId: 'qrflylink-p2p-v1', password, rtcConfig: { iceServers: ICE_SERVERS } }, roomId);
 
       const textChannel = room.makeAction('ai-text');
       const fileChannel = room.makeAction('ai-file');
@@ -859,10 +888,13 @@
 
       const onFileMetaMessage = (payload, peerId) => {
         if (!payload || typeof payload !== 'object') return;
-        const key = String(peerId || 'default');
-        const queue = pendingFileMeta.get(key) || [];
-        queue.push(payload);
-        pendingFileMeta.set(key, queue);
+        const metaEntry = { ...payload, _peerId: String(peerId || 'default') };
+        if (payload.fileId) {
+          pendingFileMeta.set(String(payload.fileId), metaEntry);
+        } else {
+          const fallbackKey = `__anon_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+          pendingFileMeta.set(fallbackKey, metaEntry);
+        }
       };
       if (typeof getFileMetaAction === 'function') {
         getFileMetaAction(onFileMetaMessage);
@@ -907,6 +939,7 @@
               entry.wipeBtn.disabled = true;
               entry.wipeBtn.style.display = 'none';
               entry.content.textContent = 'Printed & wiped on all receivers ✓';
+              senderWipeRegistry.delete(payload.fileId);
             } else {
               entry.wipeBtn.style.display = '';
               entry.wipeBtn.disabled = false;
@@ -923,9 +956,8 @@
 
       if (getFileAction && typeof getFileAction === 'object') {
         bindEvent(getFileAction, 'onReceive', ({ byteLength, metadata } = {}) => {
-          const maxBytes = 100 * 1024 * 1024;
-          if (byteLength > maxBytes) {
-            setTransferStatus('Incoming file rejected: maximum allowed size is 100 MB.', true);
+          if (byteLength > MAX_TRANSFER_BYTES) {
+            setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
             return false;
           }
           setTransferStatus(`Incoming ${metadata?.name || 'file'}…`);
@@ -938,20 +970,32 @@
       }
 
       const onFileComplete = async (bytesOrBlob, peerIdOrMeta, maybeMeta) => {
-        let meta = (maybeMeta && typeof maybeMeta === 'object')
+        const inlineMeta = (maybeMeta && typeof maybeMeta === 'object')
           ? maybeMeta
           : (peerIdOrMeta && typeof peerIdOrMeta === 'object' ? peerIdOrMeta : null);
-        const peerKey = typeof peerIdOrMeta === 'string' ? peerIdOrMeta : 'default';
-        let queue = pendingFileMeta.get(peerKey) || pendingFileMeta.get('default');
-        if (!queue || queue.length === 0) {
-          for (const q of pendingFileMeta.values()) {
-            if (q && q.length > 0) { queue = q; break; }
+        const peerKey = typeof peerIdOrMeta === 'string' ? peerIdOrMeta : null;
+        const incomingFileId = maybeMeta?.fileId || peerIdOrMeta?.fileId || inlineMeta?.fileId || null;
+
+        let storedMeta = null;
+        if (incomingFileId && pendingFileMeta.has(String(incomingFileId))) {
+          storedMeta = pendingFileMeta.get(String(incomingFileId));
+          pendingFileMeta.delete(String(incomingFileId));
+        } else if (pendingFileMeta.size > 0) {
+          for (const [key, candidate] of pendingFileMeta.entries()) {
+            if (!peerKey || candidate._peerId === peerKey) {
+              storedMeta = candidate;
+              pendingFileMeta.delete(key);
+              break;
+            }
+          }
+          if (!storedMeta) {
+            const firstKey = pendingFileMeta.keys().next().value;
+            storedMeta = pendingFileMeta.get(firstKey);
+            pendingFileMeta.delete(firstKey);
           }
         }
-        if ((!meta || (!meta.name && !meta.type && !meta.printOnly)) && queue && queue.length > 0) {
-          meta = queue.shift();
-        }
-        meta = meta || {};
+
+        const meta = { ...(storedMeta || {}), ...(inlineMeta || {}) };
 
         let headerBytes = null;
         if (bytesOrBlob instanceof Blob) {
@@ -969,8 +1013,8 @@
         const name = ensureFilenameExtension(meta.name, mimeType);
         const chunks = bytesOrBlob instanceof Blob ? [bytesOrBlob] : [bytesOrBlob];
         const blob = new Blob(chunks, { type: mimeType });
-        if (blob.size > 100 * 1024 * 1024) {
-          setTransferStatus('Incoming file rejected: maximum allowed size is 100 MB.', true);
+        if (blob.size > MAX_TRANSFER_BYTES) {
+          setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
           return;
         }
         const url = URL.createObjectURL(blob);
@@ -1022,13 +1066,21 @@
         setTransferStatus('No peer connected yet. Pair the other device first.', true);
         return;
       }
-      if ($('sanitize-toggle').checked) text = sanitizeText(text);
+      let redactedCount = 0;
+      if ($('sanitize-toggle').checked) {
+        const sanitized = sanitizeText(text);
+        text = sanitized.text;
+        redactedCount = sanitized.count;
+      }
 
       const button = $('send-text-btn');
       button.disabled = true;
       try {
         await textAction.send({ text, time: timeNow() });
-        addFeedItem({ meta: `Sent • ${timeNow()}`, text });
+        const redactSuffix = redactedCount > 0
+          ? ` • ${redactedCount} item${redactedCount === 1 ? '' : 's'} redacted`
+          : '';
+        addFeedItem({ meta: `Sent • ${timeNow()}${redactSuffix}`, text });
         input.value = '';
         setTransferStatus('Text sent.');
       } catch (err) {
@@ -1047,10 +1099,9 @@
         setTransferStatus('No peer connected yet. Pair the other device first.', true);
         return;
       }
-      const maxBytes = 100 * 1024 * 1024;
       for (const file of files) {
-        if (file.size > maxBytes) {
-          setTransferStatus(`${file.name} is larger than the 100 MB limit and was skipped.`, true);
+        if (file.size > MAX_TRANSFER_BYTES) {
+          setTransferStatus(`${file.name} is larger than the 500 MB limit and was skipped.`, true);
           continue;
         }
         try {
@@ -1102,6 +1153,61 @@
       }
     }
 
+    function readAllDirectoryEntries(dirReader) {
+      return new Promise((resolve, reject) => {
+        const entries = [];
+        const readBatch = () => {
+          dirReader.readEntries((batch) => {
+            if (!batch || batch.length === 0) {
+              resolve(entries);
+            } else {
+              entries.push(...batch);
+              readBatch();
+            }
+          }, reject);
+        };
+        readBatch();
+      });
+    }
+
+    async function collectEntryFiles(entry, pathPrefix, outList) {
+      if (!entry) return;
+      if (entry.isFile) {
+        const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+        const relativePath = pathPrefix ? `${pathPrefix}/${file.name}` : file.name;
+        outList.push({ relativePath, file });
+      } else if (entry.isDirectory) {
+        const dirPath = pathPrefix ? `${pathPrefix}/${entry.name}` : entry.name;
+        const reader = entry.createReader();
+        const children = await readAllDirectoryEntries(reader);
+        for (const child of children) {
+          await collectEntryFiles(child, dirPath, outList);
+        }
+      }
+    }
+
+    async function buildZipFromEntries(entries, archiveBaseName) {
+      const collected = [];
+      for (const entry of entries) {
+        await collectEntryFiles(entry, '', collected);
+      }
+      if (collected.length === 0) {
+        throw new Error('Dropped folder is empty.');
+      }
+      const totalRawBytes = collected.reduce((sum, item) => sum + item.file.size, 0);
+      if (totalRawBytes > MAX_TRANSFER_BYTES) {
+        throw new Error(`Folder contents exceed the 500 MB limit (${(totalRawBytes / (1024 * 1024)).toFixed(1)} MB).`);
+      }
+      const zipTree = {};
+      for (const { relativePath, file } of collected) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        zipTree[relativePath] = [buf, { level: 1 }];
+      }
+      const zippedBytes = zipSync(zipTree, { level: 1 });
+      const safeName = `${String(archiveBaseName || 'archive').replace(/[\\/:*?"<>|]/g, '_')}.zip`;
+      return new File([zippedBytes], safeName, { type: 'application/zip' });
+    }
+
     $('file-input').addEventListener('change', async (event) => {
       const input = event.target;
       const files = Array.from(input.files || []);
@@ -1144,6 +1250,34 @@
       e.stopPropagation();
       dragCounter = 0;
       sendCard.classList.remove('drag-active');
+
+      const items = Array.from(e.dataTransfer?.items || []);
+      const entries = items
+        .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+        .filter(Boolean);
+
+      const hasDirectory = entries.some((entry) => entry.isDirectory);
+      if (hasDirectory) {
+        if (!room || Object.keys(room.getPeers()).length === 0) {
+          setTransferStatus('No peer connected yet. Pair the other device first.', true);
+          return;
+        }
+        const dirEntries = entries.filter((entry) => entry.isDirectory);
+        const looseEntries = entries.filter((entry) => entry.isFile);
+        const archiveName = dirEntries.length === 1 && looseEntries.length === 0
+          ? dirEntries[0].name
+          : `${dirEntries[0].name}-bundle`;
+        try {
+          setTransferStatus(`Zipping ${archiveName}…`);
+          const zipFile = await buildZipFromEntries(entries, archiveName);
+          await sendFiles([zipFile]);
+        } catch (err) {
+          console.error(err);
+          setTransferStatus(`Could not zip folder: ${err.message || 'compression failed'}`, true);
+        }
+        return;
+      }
+
       const files = e.dataTransfer?.files;
       if (files && files.length > 0) {
         await sendFiles(files);
@@ -1170,10 +1304,43 @@
       if (qrWrapper.style.display !== 'none' && shareUrl) renderQr();
     });
 
-    $('clear-feed-btn').addEventListener('click', clearFeed);
+    $('clear-feed-btn').addEventListener('click', () => {
+      if (confirmLeaveCurrentRoom('clear the feed', false)) clearFeed();
+    });
+
+    function hasActiveTransferState() {
+      return (
+        senderWipeRegistry.size > 0 ||
+        receiverFileStore.size > 0 ||
+        printOnlyStore.size > 0 ||
+        feedItems.length > 0
+      );
+    }
+
+    function confirmLeaveCurrentRoom(actionLabel, disconnectsPeer = true) {
+      if (!hasActiveTransferState()) return true;
+      const isSender = senderWipeRegistry.size > 0;
+      const isReceiver = receiverFileStore.size > 0 || printOnlyStore.size > 0 || feedItems.length > 0;
+      let message = '';
+      if (isSender && isReceiver) {
+        message = disconnectsPeer
+          ? `If you ${actionLabel} now, you will permanently lose the ability to remotely wipe previously sent files, any unprinted or undownloaded files/messages in memory will be permanently lost, and your paired device will disconnect. Continue?`
+          : `If you ${actionLabel} now, you will permanently lose the ability to remotely wipe previously sent files, and any unprinted or undownloaded files/messages in memory will be permanently lost. Continue?`;
+      } else if (isSender) {
+        message = disconnectsPeer
+          ? `If you ${actionLabel} now, you will permanently lose the ability to remotely wipe previously sent files and your paired device will disconnect. Continue?`
+          : `If you ${actionLabel} now, you will permanently lose the ability to remotely wipe previously sent files. Continue?`;
+      } else {
+        message = disconnectsPeer
+          ? `If you ${actionLabel} now, any unprinted or undownloaded files/messages in memory will be permanently lost and your pairing will disconnect. Continue?`
+          : `If you ${actionLabel} now, any unprinted or undownloaded files/messages in memory will be permanently lost. Continue?`;
+      }
+      return window.confirm(message);
+    }
 
     $('copy-link-btn').addEventListener('click', () => copyText(shareUrl));
     $('new-room-btn').addEventListener('click', async () => {
+      if (!confirmLeaveCurrentRoom('create a new room')) return;
       clearFeed();
       setTransferStatus('');
       window.history.replaceState(null, '', window.location.pathname);
@@ -1187,14 +1354,21 @@
       setTransferStatus(err?.message || 'Check your internet connection and open this page from a modern browser using HTTPS.', true);
     }
 
-    window.addEventListener('beforeunload', () => {
+    window.addEventListener('beforeunload', (e) => {
+      if (hasActiveTransferState()) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
       for (const url of objectUrls) URL.revokeObjectURL(url);
       if (ctrlAction && typeof ctrlAction.send === 'function') {
-        try { ctrlAction.send({ type: 'PEER_LEAVING' }); } catch (e) {}
+        try { ctrlAction.send({ type: 'PEER_LEAVING' }); } catch (err) {}
       }
       if (room && typeof room.leave === 'function') room.leave();
     });
@@ -1235,7 +1409,7 @@
       <h2 id="faq-heading" class="card-title" style="font-size:1.1rem;margin-top:0;">Frequently Asked Questions</h2>
       <details class="faq-item">
         <summary>Is there a file size limit for P2P transfers?</summary>
-        <p class="faq-answer">Individual files up to 100 MB are supported directly browser-to-browser via WebRTC without cloud upload servers, provided both browser tabs remain open and have sufficient device memory.</p>
+        <p class="faq-answer">Individual files up to 500 MB are supported directly browser-to-browser via WebRTC without cloud upload servers, provided both browser tabs remain open and have sufficient available device RAM.</p>
       </details>
       <details class="faq-item">
         <summary>Does QrFlyLink work between iPhone (iOS) and Windows/Mac?</summary>
