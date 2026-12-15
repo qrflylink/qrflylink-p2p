@@ -116,7 +116,7 @@
     button,.file-label { display:inline-flex; justify-content:center; align-items:center; gap:7px; background:var(--accent); color:#082f49; border:0; border-radius:9px; padding:10px 14px; font-weight:700; font-size:.9rem; cursor:pointer; transition:background .15s,transform .15s; }
     button:hover,.file-label:hover { background:var(--accent-hover); color:white; }
     button:active,.file-label:active { transform:translateY(1px); }
-    button:disabled { opacity:.5; cursor:not-allowed; transform:none; }
+    button:disabled, .file-label.disabled { opacity:.5; cursor:not-allowed; transform:none; pointer-events:none; }
     button.secondary { background:#334155; color:var(--text); }
     button.secondary:hover { background:#475569; }
     button.danger { background:#7f1d1d; color:#fecaca; }
@@ -202,7 +202,7 @@
         <input type="file" id="file-input" multiple />
       </div>
       <div id="transfer-status" class="progress" role="status" aria-live="polite"></div>
-      <p class="hint">Files and entire folders (auto-zipped client-side) are transferred directly between connected browsers up to 500 MB. Large transfers require both devices to remain online and depend on available device RAM.</p>
+      <p class="hint">Files and entire folders (auto-zipped client-side) are transferred directly between connected browsers up to 500 MB. Keep both devices on the <strong>same Wi-Fi network</strong> for maximum local transfer speeds. Large transfers require both devices to remain online and depend on available device RAM.</p>
     </section>
 
     <section class="card">
@@ -261,12 +261,45 @@
     const peerLastSeen = new Map();
     let heartbeatTimer = null;
 
+    let wakeLockSentinel = null;
+    let isTransferring = false;
+
+    async function toggleWakeLock(enable) {
+      if (!('wakeLock' in navigator)) return;
+      try {
+        if (enable) {
+          if (!wakeLockSentinel) {
+            wakeLockSentinel = await navigator.wakeLock.request('screen');
+            wakeLockSentinel.addEventListener('release', () => {
+              wakeLockSentinel = null;
+            });
+          }
+        } else if (wakeLockSentinel) {
+          const sentinel = wakeLockSentinel;
+          wakeLockSentinel = null;
+          await sentinel.release();
+        }
+      } catch (err) {
+        console.warn('Wake Lock error:', err);
+      }
+    }
+
+    function setTransferState(active) {
+      isTransferring = Boolean(active);
+      const fileInput = $('file-input');
+      const fileLabel = document.querySelector('label[for="file-input"]');
+      const sendTextBtn = $('send-text-btn');
+      if (fileInput) fileInput.disabled = isTransferring;
+      if (fileLabel) fileLabel.classList.toggle('disabled', isTransferring);
+      if (sendTextBtn) sendTextBtn.disabled = isTransferring;
+    }
+
     function getActivePeerIds() {
       if (!room || typeof room.getPeers !== 'function') return [];
       const now = Date.now();
       return Object.keys(room.getPeers()).filter((peerId) => {
         if (!peerLastSeen.has(peerId)) return true;
-        return (now - peerLastSeen.get(peerId)) <= 7000;
+        return (now - peerLastSeen.get(peerId)) <= 25000;
       });
     }
     let ctrlAction;
@@ -708,10 +741,17 @@
               entry.pendingPeers.delete(pid);
             }
           }
-          if (entry.pendingPeers.size === 0 && entry.printedPeers && entry.printedPeers.size > 0) {
+          if (entry.pendingPeers.size === 0 && ((entry.printedPeers && entry.printedPeers.size > 0) || (entry.wipedPeers && entry.wipedPeers.size > 0))) {
             entry.wipeBtn.disabled = true;
-            entry.wipeBtn.style.display = 'none';
-            entry.content.textContent = 'Printed & wiped on active receivers ✓';
+            if (entry.printedPeers && entry.printedPeers.size > 0 && (!entry.wipedPeers || entry.wipedPeers.size === 0)) {
+              entry.wipeBtn.style.display = 'none';
+              entry.content.textContent = 'Printed & wiped on active receivers ✓';
+            } else {
+              entry.wipeBtn.textContent = 'Wiped from Receiver ✓';
+              entry.content.textContent = (entry.downloadedPeers && entry.downloadedPeers.size > 0)
+                ? 'Wiped from tab, but receiver already clicked Download ⚠️'
+                : 'Wiped on active receivers ✓';
+            }
             senderWipeRegistry.delete(fId);
           }
         }
@@ -946,14 +986,29 @@
         } else if (payload.type === 'WIPE_ACK') {
           const entry = senderWipeRegistry.get(payload.fileId);
           if (entry) {
-            entry.wipeBtn.disabled = true;
-            entry.wipeBtn.textContent = 'Wiped from Receiver ✓';
-            if (payload.wasDownloaded) {
-              entry.content.textContent = 'Wiped from tab, but receiver already clicked Download ⚠️';
-            } else {
-              entry.content.textContent = 'Wiped from receiver\'s tab ✓';
+            const ackPeerId = String(peerId || '');
+            if (!entry.wipedPeers) entry.wipedPeers = new Set();
+            if (!entry.downloadedPeers) entry.downloadedPeers = new Set();
+            if (ackPeerId) {
+              entry.wipedPeers.add(ackPeerId);
+              if (payload.wasDownloaded) entry.downloadedPeers.add(ackPeerId);
+              if (entry.pendingPeers) entry.pendingPeers.delete(ackPeerId);
             }
-            senderWipeRegistry.delete(payload.fileId);
+            const remaining = entry.pendingPeers ? entry.pendingPeers.size : 0;
+            if (remaining === 0) {
+              entry.wipeBtn.disabled = true;
+              entry.wipeBtn.textContent = 'Wiped from Receiver ✓';
+              if (entry.downloadedPeers.size > 0) {
+                entry.content.textContent = 'Wiped from tab, but receiver already clicked Download ⚠️';
+              } else {
+                entry.content.textContent = 'Wiped from receiver\'s tab ✓';
+              }
+              senderWipeRegistry.delete(payload.fileId);
+            } else {
+              entry.wipeBtn.disabled = false;
+              entry.wipeBtn.textContent = '🗑️ Wipe Remaining Receivers';
+              entry.content.textContent = `Wiped on ${entry.wipedPeers.size}/${entry.totalPeers} receivers — ${remaining} remaining…`;
+            }
           }
         } else if (payload.type === 'PRINT_COMPLETED') {
           const entry = senderWipeRegistry.get(payload.fileId);
@@ -983,16 +1038,19 @@
       }
 
       if (getFileAction && typeof getFileAction === 'object') {
-        bindEvent(getFileAction, 'onReceive', ({ byteLength, metadata } = {}) => {
+        bindEvent(getFileAction, 'onReceive', ({ byteLength, metadata, peerId } = {}) => {
+          if (peerId) peerLastSeen.set(peerId, Date.now());
           if (byteLength > MAX_TRANSFER_BYTES) {
             setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
             return false;
           }
+          toggleWakeLock(true);
           setTransferStatus(`Incoming ${metadata?.name || 'file'}…`);
           return true;
         });
 
-        bindEvent(getFileAction, 'onReceiveProgress', (pct, { metadata } = {}) => {
+        bindEvent(getFileAction, 'onReceiveProgress', (pct, { metadata, peerId } = {}) => {
+          if (peerId) peerLastSeen.set(peerId, Date.now());
           setTransferStatus(`Receiving ${metadata?.name || 'file'}: ${Math.round(pct * 100)}%`);
         });
       }
@@ -1002,6 +1060,7 @@
           ? maybeMeta
           : (peerIdOrMeta && typeof peerIdOrMeta === 'object' ? peerIdOrMeta : null);
         const peerKey = typeof peerIdOrMeta === 'string' ? peerIdOrMeta : null;
+        if (peerKey) peerLastSeen.set(peerKey, Date.now());
         const incomingFileId = maybeMeta?.fileId || peerIdOrMeta?.fileId || inlineMeta?.fileId || null;
 
         let storedMeta = null;
@@ -1040,32 +1099,38 @@
           : (inferMimeFromName(meta.name) || detectMimeFromMagicBytes(headerBytes) || 'application/octet-stream');
         const name = ensureFilenameExtension(meta.name, mimeType);
         const chunks = bytesOrBlob instanceof Blob ? [bytesOrBlob] : [bytesOrBlob];
-        const blob = new Blob(chunks, { type: mimeType });
-        if (blob.size > MAX_TRANSFER_BYTES) {
-          setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
-          return;
-        }
-        const url = URL.createObjectURL(blob);
-        objectUrls.add(url);
-        const file = { name, type: mimeType };
-        const isPrintOnly = Boolean(meta.printOnly);
-        const fileId = meta.fileId || null;
-        if (fileId) {
-          receiverFileStore.set(fileId, { url, blob, iframe: null, bodyWrap: null, senderPeerId: peerKey, downloaded: false });
-          if (isPrintOnly) {
-            printOnlyStore.set(fileId, { url, blob, iframe: null, bodyWrap: null });
+        try {
+          const blob = new Blob(chunks, { type: mimeType });
+          if (blob.size > MAX_TRANSFER_BYTES) {
+            setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
+            return;
+          }
+          const url = URL.createObjectURL(blob);
+          objectUrls.add(url);
+          const file = { name, type: mimeType };
+          const isPrintOnly = Boolean(meta.printOnly);
+          const fileId = meta.fileId || null;
+          if (fileId) {
+            receiverFileStore.set(fileId, { url, blob, iframe: null, bodyWrap: null, senderPeerId: peerKey, downloaded: false });
+            if (isPrintOnly) {
+              printOnlyStore.set(fileId, { url, blob, iframe: null, bodyWrap: null });
+            }
+          }
+          addFeedItem({
+            meta: `File received • ${name} • ${(blob.size / 1024).toFixed(1)} KB`,
+            file,
+            fileBlob: blob,
+            imageUrl: url,
+            printOnly: isPrintOnly,
+            fileId
+          });
+          setTransferStatus(`Received ${name} successfully.`);
+          setTimeout(() => { if (!transferStatusEl.classList.contains('error')) setTransferStatus(''); }, 3500);
+        } finally {
+          if (!isTransferring) {
+            toggleWakeLock(false);
           }
         }
-        addFeedItem({
-          meta: `File received • ${name} • ${(blob.size / 1024).toFixed(1)} KB`,
-          file,
-          fileBlob: blob,
-          imageUrl: url,
-          printOnly: isPrintOnly,
-          fileId
-        });
-        setTransferStatus(`Received ${name} successfully.`);
-        setTimeout(() => { if (!transferStatusEl.classList.contains('error')) setTransferStatus(''); }, 3500);
       };
 
       if (typeof getFileAction === 'function') {
@@ -1085,6 +1150,10 @@
     }
 
     $('send-text-btn').addEventListener('click', async () => {
+      if (isTransferring) {
+        setTransferStatus('Wait for the active file transfer to complete before sending text.', true);
+        return;
+      }
       const input = $('prompt-input');
       let text = input.value.trim();
       if (!text) {
@@ -1116,69 +1185,80 @@
         console.error(err);
         setTransferStatus(`Text could not be sent: ${err.message || 'connection error'}`, true);
       } finally {
-        button.disabled = false;
+        button.disabled = isTransferring;
         setTimeout(() => { if (transferStatusEl.textContent === 'Text sent.') setTransferStatus(''); }, 2500);
       }
     });
 
     async function sendFiles(fileList) {
+      if (isTransferring) {
+        setTransferStatus('A file transfer is already in progress. Please wait for it to finish.', true);
+        return;
+      }
       const files = Array.from(fileList || []);
       if (!files.length) return;
       if (!room || Object.keys(room.getPeers()).length === 0) {
         setTransferStatus('No peer connected yet. Pair the other device first.', true);
         return;
       }
-      for (const file of files) {
-        if (file.size > MAX_TRANSFER_BYTES) {
-          setTransferStatus(`${file.name} is larger than the 500 MB limit and was skipped.`, true);
-          continue;
-        }
-        try {
-          const isPrintOnly = Boolean($('print-only-toggle')?.checked);
-          const effectiveMime = (file.type && file.type !== 'application/octet-stream')
-            ? file.type
-            : (inferMimeFromName(file.name) || 'application/octet-stream');
-          if (isPrintOnly) {
-            const allowedPrintMimes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif']);
-            const isAllowedPrintExt = /\.(pdf|jpe?g|png|webp|gif)$/i.test(file.name || '');
-            if (!allowedPrintMimes.has(effectiveMime.toLowerCase()) && !isAllowedPrintExt) {
-              setTransferStatus('Print-Only Mode only supports PDF and image files (JPG, PNG, WebP). Uncheck Print-Only Mode to send other file types.', true);
-              continue;
-            }
+      setTransferState(true);
+      await toggleWakeLock(true);
+      try {
+        for (const file of files) {
+          if (file.size > MAX_TRANSFER_BYTES) {
+            setTransferStatus(`${file.name} is larger than the 500 MB limit and was skipped.`, true);
+            continue;
           }
-          const fileId = (typeof crypto !== 'undefined' && crypto.randomUUID)
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          const fileMeta = {
-            name: file.name,
-            type: effectiveMime,
-            size: file.size,
-            fileId,
-            ...(isPrintOnly ? { printOnly: true } : {})
-          };
-          setTransferStatus(`Sending ${file.name}: 0%`);
-          await fileMetaAction.send(fileMeta);
-          await fileAction.send(file, {
-            metadata: fileMeta,
-            onProgress: (pct) => {
-              setTransferStatus(`Sending ${file.name}: ${Math.round(pct * 100)}%`);
+          try {
+            const isPrintOnly = Boolean($('print-only-toggle')?.checked);
+            const effectiveMime = (file.type && file.type !== 'application/octet-stream')
+              ? file.type
+              : (inferMimeFromName(file.name) || 'application/octet-stream');
+            if (isPrintOnly) {
+              const allowedPrintMimes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+              const isAllowedPrintExt = /\.(pdf|jpe?g|png|webp|gif)$/i.test(file.name || '');
+              if (!allowedPrintMimes.has(effectiveMime.toLowerCase()) && !isAllowedPrintExt) {
+                setTransferStatus('Print-Only Mode only supports PDF and image files (JPG, PNG, WebP). Uncheck Print-Only Mode to send other file types.', true);
+                continue;
+              }
             }
-          });
-          addFeedItem({
-            meta: `File sent • ${file.name} • ${(file.size / 1024).toFixed(1)} KB`,
-            text: isPrintOnly
-              ? 'Sent as Print-Only. Receiver sees only Print (no Download).'
-              : 'Transfer completed on this device. The recipient can view, download, or print the file from their received feed.',
-            sentPrintOnly: isPrintOnly,
-            sentFile: true,
-            fileId,
-            targetPeers: Object.keys(room.getPeers())
-          });
-          setTransferStatus(`Sent ${file.name} successfully.`);
-        } catch (err) {
-          console.error(err);
-          setTransferStatus(`Could not send ${file.name}: ${err.message || 'transfer failed'}`, true);
+            const fileId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            const fileMeta = {
+              name: file.name,
+              type: effectiveMime,
+              size: file.size,
+              fileId,
+              ...(isPrintOnly ? { printOnly: true } : {})
+            };
+            setTransferStatus(`Sending ${file.name}: 0%`);
+            await fileMetaAction.send(fileMeta);
+            await fileAction.send(file, {
+              metadata: fileMeta,
+              onProgress: (pct) => {
+                setTransferStatus(`Sending ${file.name}: ${Math.round(pct * 100)}%`);
+              }
+            });
+            addFeedItem({
+              meta: `File sent • ${file.name} • ${(file.size / 1024).toFixed(1)} KB`,
+              text: isPrintOnly
+                ? 'Sent as Print-Only. Receiver sees only Print (no Download).'
+                : 'Transfer completed on this device. The recipient can view, download, or print the file from their received feed.',
+              sentPrintOnly: isPrintOnly,
+              sentFile: true,
+              fileId,
+              targetPeers: Object.keys(room.getPeers())
+            });
+            setTransferStatus(`Sent ${file.name} successfully.`);
+          } catch (err) {
+            console.error(err);
+            setTransferStatus(`Could not send ${file.name}: ${err.message || 'transfer failed'}`, true);
+          }
         }
+      } finally {
+        setTransferState(false);
+        await toggleWakeLock(false);
       }
     }
 
@@ -1263,6 +1343,7 @@
     sendCard.addEventListener('dragenter', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (isTransferring) return;
       dragCounter++;
       sendCard.classList.add('drag-active');
     });
@@ -1286,6 +1367,10 @@
       e.stopPropagation();
       dragCounter = 0;
       sendCard.classList.remove('drag-active');
+      if (isTransferring) {
+        setTransferStatus('A file transfer is already in progress. Please wait for it to finish.', true);
+        return;
+      }
 
       const items = Array.from(e.dataTransfer?.items || []);
       const entries = items
@@ -1303,13 +1388,19 @@
         const archiveName = dirEntries.length === 1 && looseEntries.length === 0
           ? dirEntries[0].name
           : `${dirEntries[0].name}-bundle`;
+        setTransferState(true);
+        await toggleWakeLock(true);
         try {
           setTransferStatus(`Zipping ${archiveName}…`);
           const zipFile = await buildZipFromEntries(entries, archiveName);
+          setTransferState(false);
           await sendFiles([zipFile]);
         } catch (err) {
           console.error(err);
           setTransferStatus(`Could not zip folder: ${err.message || 'compression failed'}`, true);
+        } finally {
+          setTransferState(false);
+          await toggleWakeLock(false);
         }
         return;
       }
@@ -1397,6 +1488,7 @@
     });
 
     window.addEventListener('pagehide', () => {
+      toggleWakeLock(false);
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -1409,8 +1501,9 @@
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && qrWrapper.style.display !== 'none' && shareUrl) {
-        renderQr();
+      if (document.visibilityState === 'visible') {
+        if (isTransferring) toggleWakeLock(true);
+        if (qrWrapper.style.display !== 'none' && shareUrl) renderQr();
       }
     });
 
