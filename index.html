@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0f172a" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob: data:; worker-src 'self' blob: data:; connect-src 'self' blob: wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; frame-src 'self' blob: data:; worker-src 'self' blob: data:; connect-src 'self' blob: wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
   <title>QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge</title>
   <meta name="description" content="Share files, notes & AI prompts across devices via QR code. No files stored on servers, encrypted P2P, auto-redact & Print-Only Mode. Free, no login required." />
   <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
@@ -430,6 +430,14 @@
       const poRec = purgePrintOnlyEntry(fileId);
       const rec = receiverFileStore.get(fileId);
       if (rec) {
+        if (rec.bodyWrap) {
+          const vid = rec.bodyWrap.querySelector('video');
+          if (vid) {
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+          }
+        }
         if (rec.url) {
           URL.revokeObjectURL(rec.url);
           objectUrls.delete(rec.url);
@@ -685,6 +693,50 @@
             }
           });
           actions.appendChild(download);
+          if (imageUrl && file.type.startsWith('video/')) {
+            const playBtn = document.createElement('button');
+            playBtn.type = 'button';
+            playBtn.className = 'secondary';
+            playBtn.textContent = '▶ Play';
+            let videoEl = null;
+            playBtn.addEventListener('click', () => {
+              if (!videoEl) {
+                videoEl = document.createElement('video');
+                videoEl.src = imageUrl;
+                videoEl.controls = true;
+                videoEl.playsInline = true;
+                videoEl.setAttribute('controlsList', 'nodownload');
+                videoEl.disablePictureInPicture = true;
+                videoEl.className = 'file-preview';
+                videoEl.addEventListener('error', () => {
+                  if (videoEl) {
+                    videoEl.pause();
+                    videoEl.removeAttribute('src');
+                    videoEl.load();
+                    videoEl.remove();
+                    videoEl = null;
+                  }
+                  playBtn.style.display = 'none';
+                  const note = document.createElement('div');
+                  note.className = 'hint';
+                  note.textContent = 'Video format not supported for inline playback — click Download instead.';
+                  bodyWrap.appendChild(note);
+                }, { once: true });
+                bodyWrap.insertBefore(videoEl, actions);
+                videoEl.play().catch(() => {});
+                playBtn.textContent = 'Hide Video';
+              } else if (videoEl.style.display === 'none') {
+                videoEl.style.display = 'block';
+                videoEl.play().catch(() => {});
+                playBtn.textContent = 'Hide Video';
+              } else {
+                videoEl.style.display = 'none';
+                videoEl.pause();
+                playBtn.textContent = '▶ Play';
+              }
+            });
+            actions.appendChild(playBtn);
+          }
           if (imageUrl && (file.type.startsWith('image/') || file.type === 'application/pdf')) {
             const printBtn = document.createElement('button');
             printBtn.type = 'button';
