@@ -87,7 +87,6 @@
   }
   </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha512-CNgIRecGo7nphbeZ04Sc13ka07paqdeTu0WR1IM4kNcpmBAUSHSQX0FslNhTDadL4O5SAGapGt4FodqL8My0mA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs" type="module" crossorigin="anonymous"></script>
   <style>
     :root {
       --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8;
@@ -222,6 +221,7 @@
   <script type="module">
     import { zipSync } from 'https://esm.sh/fflate@0.8.2';
     import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
     window.pdfjsLib = pdfjsLib;
 
     // Configure ICE servers for WebRTC NAT traversal.
@@ -568,7 +568,8 @@
                 const canvas = document.createElement('canvas');
                 canvas.width = viewport.width;
                 canvas.height = viewport.height;
-                canvas.style.cssText = 'display:block;width:100%;height:auto;page-break-after:always;';
+                const breakStyle = pageNum < pdfDoc.numPages ? 'page-break-after:always;break-after:page;' : '';
+                canvas.style.cssText = `display:block;width:100%;height:auto;${breakStyle}`;
                 const ctx = canvas.getContext('2d');
                 await page.render({ canvasContext: ctx, viewport }).promise;
                 printStage.appendChild(canvas);
