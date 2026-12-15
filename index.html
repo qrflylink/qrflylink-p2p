@@ -138,9 +138,30 @@
     .file-preview { max-width:100%; max-height:260px; border-radius:7px; margin-top:8px; display:block; }
     .notice { border-left:3px solid var(--accent); padding:9px 11px; background:rgba(56,189,248,.07); border-radius:5px; color:#cbd5e1; font-size:.8rem; line-height:1.5; margin-top:12px; }
     @media (max-width:480px) { body{padding:18px 12px}.card{padding:15px}.row > button,.row > .file-label{flex:1 1 auto} }
+    body.is-printing > main,
+    body.is-printing > footer {
+      display: none !important;
+    }
+    #print-stage {
+      display: none;
+    }
+    body.is-printing #print-stage {
+      display: block !important;
+      width: 100%;
+      background: #fff;
+      color: #000;
+    }
     @media print {
-      body > main, body > section, body > footer { display:none !important; }
-      div[aria-hidden="true"] { position:static !important; left:0 !important; top:0 !important; width:100% !important; z-index:auto !important; }
+      body > main,
+      body > footer {
+        display: none !important;
+      }
+      #print-stage {
+        display: block !important;
+        width: 100% !important;
+        background: #fff !important;
+        color: #000 !important;
+      }
     }
   </style>
 </head>
@@ -483,18 +504,23 @@
           if (disableBtnEl) disableBtnEl.disabled = true;
 
           const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
-
           let cleaned = false;
-          let iframe = null;
+
+          const existingStage = document.getElementById('print-stage');
+          if (existingStage) existingStage.remove();
+
+          const printStage = document.createElement('div');
+          printStage.id = 'print-stage';
+          document.body.appendChild(printStage);
 
           const finalizeAfterPrint = async () => {
             if (cleaned) return;
             cleaned = true;
+            document.body.classList.remove('is-printing');
+            if (printStage.parentNode) printStage.remove();
+            if (disableBtnEl && !printOnly) disableBtnEl.disabled = false;
             if (printOnly && fileId) {
               purgePrintOnlyEntry(fileId);
-            }
-            if (iframe && iframe.parentNode) {
-              iframe.remove();
             }
             if (typeof onCompleteCallback === 'function') {
               await onCompleteCallback();
@@ -504,99 +530,58 @@
             }
           };
 
-          if (isPdf) {
-            const printStage = document.createElement('div');
-            printStage.setAttribute('aria-hidden', 'true');
-            printStage.style.cssText = 'position:fixed;left:-99999px;top:0;width:800px;background:#fff;color:#000;z-index:-1;';
-            document.body.appendChild(printStage);
-
-            let printTriggered = false;
-            const runStagePrint = () => {
-              if (printTriggered) return;
-              printTriggered = true;
-              const onAfter = () => {
-                window.removeEventListener('afterprint', onAfter);
-                if (printStage.parentNode) printStage.remove();
-                finalizeAfterPrint();
-              };
-              window.addEventListener('afterprint', onAfter, { once: true });
-              try {
-                window.focus();
-                window.print();
-              } catch (err) {
-                console.warn('PDF print failed:', err);
-              }
-              setTimeout(onAfter, 60000);
-            };
-
-            (async () => {
-              try {
-                const pdfjsLib = await import('https://esm.sh/pdfjs-dist@4.6.82/build/pdf.mjs');
-                if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
-                  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@4.6.82/build/pdf.worker.mjs';
+          const runStagePrint = () => {
+            document.body.classList.add('is-printing');
+            window.addEventListener('afterprint', finalizeAfterPrint, { once: true });
+            requestAnimationFrame(() => {
+              setTimeout(() => {
+                try {
+                  window.focus();
+                  window.print();
+                } catch (err) {
+                  console.warn('Print failed:', err);
+                  finalizeAfterPrint();
                 }
-                const resp = await fetch(activeUrl);
-                const buf = await resp.arrayBuffer();
-                const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
-                for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-                  const page = await pdfDoc.getPage(pageNum);
-                  const viewport = page.getViewport({ scale: 1.5 });
-                  const canvas = document.createElement('canvas');
-                  canvas.width = viewport.width;
-                  canvas.height = viewport.height;
-                  canvas.style.cssText = 'display:block;width:100%;height:auto;page-break-after:always;';
-                  const ctx = canvas.getContext('2d');
-                  await page.render({ canvasContext: ctx, viewport }).promise;
-                  printStage.appendChild(canvas);
-                }
-              } catch (pdfErr) {
-                console.warn('PDF canvas render fallback:', pdfErr);
-                const msg = document.createElement('p');
-                msg.textContent = `Print File: ${file.name}`;
-                printStage.appendChild(msg);
-              }
-              runStagePrint();
-            })();
-            return;
-          }
-
-          iframe = document.createElement('iframe');
-          iframe.style.cssText = 'position:fixed;width:1px;height:1px;left:-9999px;top:0;border:0;opacity:0.01;pointer-events:none;';
-          iframe.src = activeUrl;
-          if (rec) rec.iframe = iframe;
-          document.body.appendChild(iframe);
-
-          let triggeredPrint = false;
-          const triggerIframePrint = () => {
-            if (triggeredPrint) return;
-            triggeredPrint = true;
-            try {
-              const win = iframe.contentWindow;
-              if (win) {
-                win.addEventListener('afterprint', finalizeAfterPrint, { once: true });
-                win.focus();
-                win.print();
-                return;
-              }
-            } catch (err) {
-              console.warn('Iframe print error:', err);
-            }
-            try {
-              window.focus();
-              window.print();
-            } catch (err2) {
-              console.warn('Window print fallback error:', err2);
-            }
-          };
-
-          iframe.onload = () => {
-            setTimeout(triggerIframePrint, 250);
+              }, 100);
+            });
             setTimeout(finalizeAfterPrint, 60000);
           };
 
-          setTimeout(() => {
-            if (!triggeredPrint) triggerIframePrint();
-          }, 1500);
+          if (isPdf) {
+            try {
+              const pdfjsLib = await import('https://esm.sh/pdfjs-dist@4.6.82/build/pdf.mjs');
+              if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
+                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@4.6.82/build/pdf.worker.mjs';
+              }
+              const resp = await fetch(activeUrl);
+              const buf = await resp.arrayBuffer();
+              const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+              for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
+                const page = await pdfDoc.getPage(pageNum);
+                const viewport = page.getViewport({ scale: 1.5 });
+                const canvas = document.createElement('canvas');
+                canvas.width = viewport.width;
+                canvas.height = viewport.height;
+                canvas.style.cssText = 'display:block;width:100%;height:auto;page-break-after:always;';
+                const ctx = canvas.getContext('2d');
+                await page.render({ canvasContext: ctx, viewport }).promise;
+                printStage.appendChild(canvas);
+              }
+            } catch (pdfErr) {
+              console.warn('PDF canvas render fallback:', pdfErr);
+              const msg = document.createElement('p');
+              msg.textContent = `Print File: ${file.name}`;
+              printStage.appendChild(msg);
+            }
+            runStagePrint();
+          } else {
+            const img = document.createElement('img');
+            img.src = activeUrl;
+            img.style.cssText = 'display:block;max-width:100%;height:auto;margin:0 auto;';
+            img.onload = () => runStagePrint();
+            img.onerror = () => finalizeAfterPrint();
+            printStage.appendChild(img);
+          }
         };
 
         if (printOnly) {
