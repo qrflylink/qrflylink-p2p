@@ -862,7 +862,12 @@
 
       statusEl.textContent = 'Connecting to room…';
       const joinRoom = await loadTrystero();
-      room = joinRoom({ appId: 'qrflylink-p2p-v1', password, rtcConfig: { iceServers: ICE_SERVERS } }, roomId);
+      room = joinRoom({
+        appId: 'qrflylink-p2p-v1',
+        password,
+        maxReceiveBytes: MAX_TRANSFER_BYTES,
+        rtcConfig: { iceServers: ICE_SERVERS }
+      }, roomId);
 
       const textChannel = room.makeAction('ai-text');
       const fileChannel = room.makeAction('ai-file');
@@ -1049,9 +1054,10 @@
           return true;
         });
 
-        bindEvent(getFileAction, 'onReceiveProgress', (pct, { metadata, peerId } = {}) => {
-          if (peerId) peerLastSeen.set(peerId, Date.now());
-          setTransferStatus(`Receiving ${metadata?.name || 'file'}: ${Math.round(pct * 100)}%`);
+        bindEvent(getFileAction, 'onReceiveProgress', (pct, info = {}, maybePeerId) => {
+          const activePeerId = info?.peerId || (typeof maybePeerId === 'string' ? maybePeerId : null);
+          if (activePeerId) peerLastSeen.set(activePeerId, Date.now());
+          setTransferStatus(`Receiving ${info?.metadata?.name || 'file'}: ${Math.round(pct * 100)}%`);
         });
       }
 
