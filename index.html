@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0f172a" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob: data:; worker-src 'self' blob: data: https://esm.sh; connect-src 'self' wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob: data:; worker-src 'self' blob: data:; connect-src 'self' wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
   <title>QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge</title>
   <meta name="description" content="Share files, notes & AI prompts across devices via QR code. No files stored on servers, encrypted P2P, auto-redact & Print-Only Mode. Free, no login required." />
   <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
@@ -87,6 +87,7 @@
   }
   </script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" integrity="sha512-CNgIRecGo7nphbeZ04Sc13ka07paqdeTu0WR1IM4kNcpmBAUSHSQX0FslNhTDadL4O5SAGapGt4FodqL8My0mA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs" type="module" crossorigin="anonymous"></script>
   <style>
     :root {
       --bg:#0f172a; --card:#1e293b; --text:#f8fafc; --muted:#94a3b8;
@@ -220,6 +221,8 @@
 
   <script type="module">
     import { zipSync } from 'https://esm.sh/fflate@0.8.2';
+    import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs';
+    window.pdfjsLib = pdfjsLib;
 
     // Configure ICE servers for WebRTC NAT traversal.
     // To add a TURN server for strict symmetric NATs/firewalls, append an entry like:
@@ -548,14 +551,15 @@
           };
 
           if (isPdf) {
+            setTransferStatus('Preparing PDF pages for printing…');
             try {
-              const pdfjsLib = await import('https://esm.sh/pdfjs-dist@4.6.82/build/pdf.mjs');
-              if (pdfjsLib && pdfjsLib.GlobalWorkerOptions) {
-                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://esm.sh/pdfjs-dist@4.6.82/build/pdf.worker.mjs';
+              const pdfjsLib = window.pdfjsLib;
+              if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') {
+                throw new Error('PDF.js library failed to load.');
               }
               const resp = await fetch(activeUrl);
               const buf = await resp.arrayBuffer();
-              const pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
+              const pdfDoc = await pdfjsLib.getDocument({ data: buf, disableWorker: true }).promise;
               for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
                 const page = await pdfDoc.getPage(pageNum);
                 const viewport = page.getViewport({ scale: 1.5 });
@@ -567,10 +571,12 @@
                 await page.render({ canvasContext: ctx, viewport }).promise;
                 printStage.appendChild(canvas);
               }
+              setTransferStatus('');
             } catch (pdfErr) {
               console.warn('PDF canvas render fallback:', pdfErr);
+              setTransferStatus('');
               const msg = document.createElement('p');
-              msg.textContent = `Print File: ${file.name}`;
+              msg.textContent = `Print File: ${file.name} (${pdfErr?.message || 'PDF render error'})`;
               printStage.appendChild(msg);
             }
             runStagePrint();
