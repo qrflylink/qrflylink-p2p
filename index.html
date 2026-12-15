@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0f172a" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob: data:; worker-src 'self' blob: data:; connect-src 'self' wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src 'self' blob: data:; worker-src 'self' blob: data:; connect-src 'self' blob: wss: https:; object-src 'none'; base-uri 'self'; form-action 'none';" />
   <title>QrFlyLink – Instant QR Code File Transfer & P2P QR Bridge</title>
   <meta name="description" content="Share files, notes & AI prompts across devices via QR code. No files stored on servers, encrypted P2P, auto-redact & Print-Only Mode. Free, no login required." />
   <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
@@ -427,7 +427,7 @@
     }
 
     function addFeedItem(entry) {
-      const { meta, text, file, imageUrl, printOnly, fileId, sentPrintOnly, sentFile } = entry;
+      const { meta, text, file, fileBlob, imageUrl, printOnly, fileId, sentPrintOnly, sentFile } = entry;
       feedItems.unshift(entry);
       const empty = $('empty-feed');
       if (empty) empty.remove();
@@ -557,8 +557,10 @@
               if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') {
                 throw new Error('PDF.js library failed to load.');
               }
-              const resp = await fetch(activeUrl);
-              const buf = await resp.arrayBuffer();
+              const activeBlob = rec?.blob || fileBlob;
+              const buf = activeBlob
+                ? await activeBlob.arrayBuffer()
+                : await (await fetch(activeUrl)).arrayBuffer();
               const pdfDoc = await pdfjsLib.getDocument({ data: buf, disableWorker: true }).promise;
               for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
                 const page = await pdfDoc.getPage(pageNum);
@@ -1014,14 +1016,15 @@
         const isPrintOnly = Boolean(meta.printOnly);
         const fileId = meta.fileId || null;
         if (fileId) {
-          receiverFileStore.set(fileId, { url, iframe: null, bodyWrap: null });
+          receiverFileStore.set(fileId, { url, blob, iframe: null, bodyWrap: null });
           if (isPrintOnly) {
-            printOnlyStore.set(fileId, { url, iframe: null, bodyWrap: null });
+            printOnlyStore.set(fileId, { url, blob, iframe: null, bodyWrap: null });
           }
         }
         addFeedItem({
           meta: `File received • ${name} • ${(blob.size / 1024).toFixed(1)} KB`,
           file,
+          fileBlob: blob,
           imageUrl: url,
           printOnly: isPrintOnly,
           fileId
