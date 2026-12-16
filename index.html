@@ -196,6 +196,10 @@
         <input type="checkbox" id="print-only-toggle" />
         <span><strong>Print-Only Mode (No Download)</strong><br>Send file only for printing—hides download on receiver, auto-wipes after print, and lets you remotely wipe anytime.<em style="color:#fcd34d;display:block;margin-top:3px;">Note: Browsers cannot block OS screenshots or "Save as PDF" in the print dialog—only share with trusted recipients.</em></span>
       </label>
+      <label class="toggle">
+        <input type="checkbox" id="compress-toggle" />
+        <span><strong>Fast Compress Images &amp; PDFs (Smaller Size)</strong><br>Shrinks large photos (max 1920px WebP) and high-DPI PDFs before sending for faster transfer on slow networks. Uncheck for 100% original quality.</span>
+      </label>
       <div class="row">
         <button id="send-text-btn" type="button">Send Text</button>
         <label class="file-label" for="file-input">＋ Send PDF / Images / Files</label>
@@ -230,6 +234,11 @@
     ];
 
     const MAX_TRANSFER_BYTES = 500 * 1024 * 1024;
+    const CHUNK_SIZE = 65536;
+    const HEADER_SIZE = 44;
+    const LANE_COUNT = 4;
+    const RESUME_HOLD_MS = 300000;
+    const SLOW_ROUTE_THRESHOLD_BPS = 800 * 1024;
 
     const $ = (id) => document.getElementById(id);
     const statusEl = $('status');
@@ -249,6 +258,7 @@
     let textAction;
     let fileAction;
     let fileMetaAction;
+    let laneActions = [];
     let roomId;
     let password;
     let shareUrl = '';
@@ -258,6 +268,8 @@
     const printOnlyStore = new Map();
     const receiverFileStore = new Map();
     const senderWipeRegistry = new Map();
+    const senderActiveFiles = new Map();
+    const incomingStreams = new Map();
     const peerLastSeen = new Map();
     let heartbeatTimer = null;
 
@@ -339,6 +351,275 @@
       '.zip': 'application/zip',
       '.txt': 'text/plain'
     };
+
+    const ALREADY_COMPRESSED_EXTS = new Set([
+      '.mp4', '.mov', '.webm', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.pdf', '.zip', '.mp3', '.m4a'
+    ]);
+
+    function formatSpeedAndEta(prefix, pct, bytesDone, totalBytes, startTimeMs) {
+      const elapsedSec = Math.max((performance.now() - startTimeMs) / 1000, 0.001);
+      const bps = bytesDone / elapsedSec;
+      const mbps = (bps / (1024 * 1024)).toFixed(1);
+      const remainingBytes = Math.max(totalBytes - bytesDone, 0);
+      const etaSec = bps > 0 ? Math.max(Math.ceil(remainingBytes / bps), 0) : 0;
+      const slowTip = (elapsedSec >= 4 && bps > 0 && bps < SLOW_ROUTE_THRESHOLD_BPS)
+        ? ' • Slow route: try Mobile Hotspot for LAN speed'
+        : '';
+      return `${prefix}: ${pct}% (${mbps} MB/s • ${etaSec}s left)${slowTip}`;
+    }
+
+    function encodeChunkPacket(fileId, chunkIndex, totalChunks, sliceBuffer) {
+      const packet = new Uint8Array(HEADER_SIZE + sliceBuffer.byteLength);
+      const encoder = new TextEncoder();
+      const idBytes = encoder.encode(String(fileId));
+      packet.set(idBytes.subarray(0, 36), 0);
+      const view = new DataView(packet.buffer);
+      view.setUint32(36, chunkIndex, true);
+      view.setUint32(40, totalChunks, true);
+      packet.set(new Uint8Array(sliceBuffer), HEADER_SIZE);
+      return packet.buffer;
+    }
+
+    function decodeChunkPacket(rawData) {
+      let bytes;
+      if (rawData instanceof ArrayBuffer) {
+        bytes = new Uint8Array(rawData);
+      } else if (ArrayBuffer.isView(rawData)) {
+        bytes = new Uint8Array(rawData.buffer, rawData.byteOffset, rawData.byteLength);
+      } else {
+        return null;
+      }
+      if (bytes.byteLength < HEADER_SIZE) return null;
+      const decoder = new TextDecoder();
+      const fileId = decoder.decode(bytes.subarray(0, 36)).replace(/\0+$/, '').trim();
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const chunkIndex = view.getUint32(36, true);
+      const totalChunks = view.getUint32(40, true);
+      const payload = bytes.slice(HEADER_SIZE);
+      return { fileId, chunkIndex, totalChunks, payload };
+    }
+
+    function cleanupIncomingStream(fileId) {
+      const stream = incomingStreams.get(fileId);
+      if (!stream) return;
+      if (stream.holdTimer) clearTimeout(stream.holdTimer);
+      if (stream.stallTimer) clearTimeout(stream.stallTimer);
+      stream.chunks = null;
+      incomingStreams.delete(fileId);
+    }
+
+    function cleanupSenderActiveFile(fileId) {
+      const entry = senderActiveFiles.get(fileId);
+      if (!entry) return;
+      if (entry.holdTimer) clearTimeout(entry.holdTimer);
+      senderActiveFiles.delete(fileId);
+    }
+
+    function clearAllStreamsAndActiveFiles() {
+      for (const fileId of Array.from(incomingStreams.keys())) {
+        cleanupIncomingStream(fileId);
+      }
+      for (const fileId of Array.from(senderActiveFiles.keys())) {
+        cleanupSenderActiveFile(fileId);
+      }
+    }
+
+    function getMissingChunkIndices(stream) {
+      const missing = [];
+      if (!stream || !stream.chunks) return missing;
+      for (let i = 0; i < stream.totalChunks; i++) {
+        if (!stream.chunks[i]) missing.push(i);
+      }
+      return missing;
+    }
+
+    function compressIndicesToRanges(indices) {
+      if (!Array.isArray(indices) || indices.length === 0) return [];
+      const ranges = [];
+      let start = indices[0];
+      let prev = indices[0];
+      for (let i = 1; i < indices.length; i++) {
+        const curr = indices[i];
+        if (curr === prev + 1) {
+          prev = curr;
+        } else {
+          ranges.push([start, prev]);
+          start = curr;
+          prev = curr;
+        }
+      }
+      ranges.push([start, prev]);
+      return ranges;
+    }
+
+    function expandRangesToIndices(ranges, totalChunks) {
+      if (!Array.isArray(ranges) || totalChunks <= 0) return [];
+      const indices = [];
+      const seen = new Set();
+      for (const range of ranges) {
+        if (!Array.isArray(range) || range.length < 2) continue;
+        const start = Number(range[0]);
+        const end = Number(range[1]);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end >= totalChunks || start > end) {
+          continue;
+        }
+        for (let idx = start; idx <= end; idx++) {
+          if (!seen.has(idx)) {
+            seen.add(idx);
+            indices.push(idx);
+          }
+        }
+      }
+      return indices;
+    }
+
+    function scheduleStreamHoldTimers(fileId) {
+      const stream = incomingStreams.get(fileId);
+      if (!stream) return;
+      if (stream.stallTimer) clearTimeout(stream.stallTimer);
+      if (stream.holdTimer) clearTimeout(stream.holdTimer);
+
+      stream.stallTimer = setTimeout(() => {
+        const current = incomingStreams.get(fileId);
+        if (!current || current.completed) return;
+        const pct = Math.round((current.receivedCount / Math.max(current.totalChunks, 1)) * 100);
+        setTransferStatus(`Transfer paused at ${pct}% — waiting to reconnect…`);
+      }, 6000);
+
+      stream.holdTimer = setTimeout(() => {
+        const current = incomingStreams.get(fileId);
+        if (!current || current.completed) return;
+        cleanupIncomingStream(fileId);
+        pendingFileMeta.delete(fileId);
+        setTransferStatus('Incomplete transfer expired after 5 minutes and was cleared from memory.', true);
+      }, RESUME_HOLD_MS);
+    }
+
+    function requestResumeForPeer(peerId) {
+      if (!ctrlAction) return;
+      for (const [fileId, stream] of Array.from(incomingStreams.entries())) {
+        if (stream.completed) continue;
+        if (peerId && stream.senderPeerId && stream.senderPeerId !== peerId) continue;
+        const now = Date.now();
+        if (stream.lastResumeReqAt && (now - stream.lastResumeReqAt) < 2500) continue;
+        const missingIndices = getMissingChunkIndices(stream);
+        if (missingIndices.length > 0 && missingIndices.length < stream.totalChunks) {
+          stream.lastResumeReqAt = now;
+          stream.startTimeMs = performance.now();
+          stream.sessionBytes = 0;
+          ctrlAction.send({ type: 'RESUME_REQUEST', fileId, missingRanges: compressIndicesToRanges(missingIndices) }).catch(() => {});
+        }
+      }
+    }
+
+    let cachedPdfJs = null;
+    let cachedPdfLib = null;
+
+    async function loadPdfLibraries() {
+      if (!cachedPdfJs) {
+        cachedPdfJs = await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs');
+        cachedPdfJs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
+      }
+      if (!cachedPdfLib) {
+        cachedPdfLib = await import('https://esm.sh/pdf-lib@1.17.1');
+      }
+      return { pdfjsLib: cachedPdfJs, pdfLib: cachedPdfLib };
+    }
+
+    async function compressFileIfEnabled(file, effectiveMime) {
+      const shouldCompress = Boolean($('compress-toggle')?.checked);
+      if (!shouldCompress) return { file, effectiveMime };
+
+      const lowerMime = effectiveMime.toLowerCase();
+      const compressibleImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+      if (compressibleImageMimes.has(lowerMime)) {
+        setTransferStatus(`Compressing ${file.name}…`);
+        try {
+          const objUrl = URL.createObjectURL(file);
+          try {
+            const img = await new Promise((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = reject;
+              el.src = objUrl;
+            });
+            const maxDim = 1920;
+            let width = img.naturalWidth || img.width;
+            let height = img.naturalHeight || img.height;
+            if (width > maxDim || height > maxDim) {
+              if (width >= height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            const webpBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.82));
+            if (webpBlob && webpBlob.size > 0 && webpBlob.size < file.size) {
+              const baseName = file.name.replace(/\.[^.]+$/, '');
+              const compressedFile = new File([webpBlob], `${baseName}.webp`, { type: 'image/webp' });
+              return { file: compressedFile, effectiveMime: 'image/webp' };
+            }
+          } finally {
+            URL.revokeObjectURL(objUrl);
+          }
+        } catch (err) {
+          console.warn('Image compression skipped, sending original:', err);
+        }
+        return { file, effectiveMime };
+      }
+
+      if (lowerMime === 'application/pdf' || /\.pdf$/i.test(file.name || '')) {
+        setTransferStatus(`Compressing PDF ${file.name}…`);
+        try {
+          const { pdfjsLib, pdfLib } = await loadPdfLibraries();
+          const srcBytes = await file.arrayBuffer();
+          const srcDoc = await pdfjsLib.getDocument({ data: srcBytes, disableWorker: true }).promise;
+          const outPdf = await pdfLib.PDFDocument.create();
+
+          for (let pageNum = 1; pageNum <= srcDoc.numPages; pageNum++) {
+            setTransferStatus(`Compressing PDF ${file.name}: page ${pageNum}/${srcDoc.numPages}…`);
+            const page = await srcDoc.getPage(pageNum);
+            const baseViewport = page.getViewport({ scale: 1.0 });
+            const renderViewport = page.getViewport({ scale: 1.35 });
+            const canvas = document.createElement('canvas');
+            canvas.width = renderViewport.width;
+            canvas.height = renderViewport.height;
+            const ctx = canvas.getContext('2d');
+            await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+            const jpegBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
+            if (!jpegBlob) continue;
+            const jpegBytes = await jpegBlob.arrayBuffer();
+            const embeddedImg = await outPdf.embedJpg(jpegBytes);
+            const newPage = outPdf.addPage([baseViewport.width, baseViewport.height]);
+            newPage.drawImage(embeddedImg, {
+              x: 0,
+              y: 0,
+              width: baseViewport.width,
+              height: baseViewport.height
+            });
+          }
+
+          const compressedBytes = await outPdf.save();
+          if (compressedBytes && compressedBytes.byteLength > 0 && compressedBytes.byteLength < file.size) {
+            const compressedFile = new File([compressedBytes], file.name, { type: 'application/pdf' });
+            return { file: compressedFile, effectiveMime: 'application/pdf' };
+          }
+        } catch (err) {
+          console.warn('PDF compression skipped, sending original:', err);
+        }
+        return { file, effectiveMime };
+      }
+
+      return { file, effectiveMime };
+    }
 
     function sanitizeText(raw) {
       let count = 0;
@@ -427,6 +708,8 @@
     }
 
     function purgeReceiverFileEntry(fileId) {
+      cleanupIncomingStream(fileId);
+      cleanupSenderActiveFile(fileId);
       const poRec = purgePrintOnlyEntry(fileId);
       const rec = receiverFileStore.get(fileId);
       if (rec) {
@@ -451,6 +734,7 @@
     }
 
     function clearFeed() {
+      clearAllStreamsAndActiveFiles();
       for (const fileId of Array.from(printOnlyStore.keys())) {
         purgePrintOnlyEntry(fileId);
       }
@@ -498,6 +782,7 @@
           wipeBtn.addEventListener('click', async () => {
             wipeBtn.disabled = true;
             try {
+              cleanupSenderActiveFile(fileId);
               if (ctrlAction) await ctrlAction.send({ type: 'REMOTE_WIPE', fileId });
               wipeBtn.textContent = 'Wiped from Receiver ✓';
               content.textContent = 'Wiped from receiver\'s tab ✓';
@@ -592,8 +877,7 @@
           if (isPdf) {
             setTransferStatus('Preparing PDF pages for printing…');
             try {
-              const pdfjsLib = await import('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs');
-              pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs';
+              const { pdfjsLib } = await loadPdfLibraries();
               if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') {
                 throw new Error('PDF.js library failed to load.');
               }
@@ -890,11 +1174,46 @@
       throw new Error('Could not load P2P library from CDNs.');
     }
 
+    async function streamChunksToLanes(file, fileId, totalChunks, indicesToSend, labelName) {
+      if (!laneActions.length || indicesToSend.length === 0) return;
+      let nextCursor = 0;
+      let sentChunks = totalChunks - indicesToSend.length;
+      const totalBytes = file.size;
+      let sessionBytes = 0;
+      const startTimeMs = performance.now();
+
+      const worker = async (laneIndex) => {
+        const sendLane = laneActions[laneIndex];
+        while (true) {
+          const pos = nextCursor++;
+          if (pos >= indicesToSend.length) break;
+          const chunkIndex = indicesToSend[pos];
+          const start = chunkIndex * CHUNK_SIZE;
+          const end = Math.min(start + CHUNK_SIZE, file.size);
+          const sliceBuf = await file.slice(start, end).arrayBuffer();
+          const packetBuf = encodeChunkPacket(fileId, chunkIndex, totalChunks, sliceBuf);
+          await sendLane(packetBuf);
+          sentChunks++;
+          sessionBytes += sliceBuf.byteLength;
+          const pct = Math.min(Math.round((sentChunks / totalChunks) * 100), 100);
+          const bytesDone = Math.min(sentChunks * CHUNK_SIZE, totalBytes);
+          setTransferStatus(formatSpeedAndEta(`Sending ${labelName}`, pct, Math.max(sessionBytes, bytesDone), totalBytes, startTimeMs));
+        }
+      };
+
+      const workers = [];
+      for (let i = 0; i < laneActions.length; i++) {
+        workers.push(worker(i));
+      }
+      await Promise.all(workers);
+    }
+
     async function startRoom() {
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
+      clearAllStreamsAndActiveFiles();
       if (room && typeof room.leave === 'function') {
         try { await room.leave(); } catch (err) { console.warn(err); }
       }
@@ -925,6 +1244,19 @@
       const fileChannel = room.makeAction('ai-file');
       const fileMetaChannel = room.makeAction('ai-file-meta');
       const ctrlChannel = room.makeAction('ai-ctrl');
+
+      laneActions = [];
+      const laneReceivers = [];
+      for (let i = 0; i < LANE_COUNT; i++) {
+        const ch = room.makeAction(`ai-lane-${i}`);
+        const [sendLane, getLane] = Array.isArray(ch) ? ch : [ch, ch];
+        laneActions.push(async (buf) => {
+          if (typeof sendLane === 'function') return sendLane(buf);
+          if (sendLane && typeof sendLane.send === 'function') return sendLane.send(buf);
+          throw new Error(`Lane ${i} sender unavailable.`);
+        });
+        laneReceivers.push(getLane);
+      }
 
       const [sendTextAction, getTextAction] = Array.isArray(textChannel)
         ? textChannel
@@ -970,11 +1302,23 @@
       };
 
       bindEvent(room, 'onPeerJoin', (peerId) => {
-        if (peerId) peerLastSeen.set(peerId, Date.now());
+        if (peerId) {
+          peerLastSeen.set(peerId, Date.now());
+          requestResumeForPeer(peerId);
+        }
         updatePeerStatus();
       });
       bindEvent(room, 'onPeerLeave', (peerId) => {
-        if (peerId) peerLastSeen.delete(peerId);
+        if (peerId) {
+          peerLastSeen.delete(peerId);
+          for (const [fId, stream] of Array.from(incomingStreams.entries())) {
+            if (!stream.completed && (!stream.senderPeerId || stream.senderPeerId === peerId)) {
+              const pct = Math.round((stream.receivedCount / Math.max(stream.totalChunks, 1)) * 100);
+              setTransferStatus(`Transfer paused at ${pct}% — waiting to reconnect…`);
+              scheduleStreamHoldTimers(fId);
+            }
+          }
+        }
         updatePeerStatus();
       });
       bindEvent(room, 'onError', (err) => {
@@ -1007,19 +1351,152 @@
         bindEvent(getFileMetaAction, 'onMessage', onFileMetaMessage);
       }
 
-      const onCtrlMessage = (payload, peerId) => {
+      const onLaneChunk = async (rawData, peerId) => {
+        if (peerId) peerLastSeen.set(peerId, Date.now());
+        const decoded = decodeChunkPacket(rawData);
+        if (!decoded || !decoded.fileId) return;
+        const { fileId, chunkIndex, totalChunks, payload } = decoded;
+        const maxChunksAllowed = Math.ceil(MAX_TRANSFER_BYTES / CHUNK_SIZE);
+
+        let stream = incomingStreams.get(fileId);
+        if (!stream) {
+          const meta = pendingFileMeta.get(fileId) || {};
+          const declaredSize = Number(meta.size || 0);
+          if (
+            totalChunks <= 0 ||
+            totalChunks > maxChunksAllowed ||
+            declaredSize > MAX_TRANSFER_BYTES ||
+            (totalChunks - 1) * CHUNK_SIZE + payload.byteLength > MAX_TRANSFER_BYTES
+          ) {
+            setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
+            return;
+          }
+          toggleWakeLock(true);
+          stream = {
+            fileId,
+            senderPeerId: peerId || meta._peerId || null,
+            meta,
+            totalChunks,
+            chunks: new Array(totalChunks),
+            receivedCount: 0,
+            receivedBytes: 0,
+            sessionBytes: 0,
+            startTimeMs: performance.now(),
+            completed: false,
+            stallTimer: null,
+            holdTimer: null,
+            lastResumeReqAt: 0
+          };
+          incomingStreams.set(fileId, stream);
+        }
+
+        if (stream.completed) return;
+        if (chunkIndex < 0 || chunkIndex >= stream.totalChunks) return;
+
+        if (!stream.chunks[chunkIndex]) {
+          if (stream.receivedBytes + payload.byteLength > MAX_TRANSFER_BYTES) {
+            cleanupIncomingStream(fileId);
+            setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
+            if (!isTransferring && incomingStreams.size === 0) toggleWakeLock(false);
+            return;
+          }
+          stream.chunks[chunkIndex] = payload;
+          stream.receivedCount++;
+          stream.receivedBytes += payload.byteLength;
+          stream.sessionBytes += payload.byteLength;
+        }
+
+        scheduleStreamHoldTimers(fileId);
+
+        const latestMeta = pendingFileMeta.get(fileId) || stream.meta || {};
+        stream.meta = latestMeta;
+        const displayName = latestMeta.name || 'file';
+        const totalExpectedBytes = Number(latestMeta.size) || (stream.totalChunks * CHUNK_SIZE);
+        const pct = Math.min(Math.round((stream.receivedCount / stream.totalChunks) * 100), 100);
+        setTransferStatus(formatSpeedAndEta(`Receiving ${displayName}`, pct, stream.sessionBytes, totalExpectedBytes, stream.startTimeMs));
+
+        if (stream.receivedCount === stream.totalChunks) {
+          stream.completed = true;
+          const assembledChunks = stream.chunks;
+          stream.chunks = null;
+          const rawMime = String(latestMeta.type || '').split(';')[0].trim().toLowerCase();
+          const mimeType = (rawMime && rawMime !== 'application/octet-stream')
+            ? rawMime
+            : (inferMimeFromName(latestMeta.name) || 'application/octet-stream');
+          const assembledBlob = new Blob(assembledChunks, { type: mimeType });
+          assembledChunks.length = 0;
+          cleanupIncomingStream(fileId);
+          await onFileComplete(assembledBlob, stream.senderPeerId, latestMeta);
+          if (!isTransferring && incomingStreams.size === 0) {
+            toggleWakeLock(false);
+          }
+        }
+      };
+
+      for (const getLane of laneReceivers) {
+        if (typeof getLane === 'function') {
+          getLane(onLaneChunk);
+        } else {
+          bindEvent(getLane, 'onMessage', onLaneChunk);
+        }
+      }
+
+      const onCtrlMessage = async (payload, peerId) => {
         if (peerId) peerLastSeen.set(peerId, Date.now());
         if (!payload || typeof payload !== 'object') return;
-        if (payload.type === 'PING') return;
+        if (payload.type === 'PING') {
+          if (peerId) requestResumeForPeer(peerId);
+          return;
+        }
         if (payload.type === 'PEER_LEAVING') {
           if (peerId) {
+            for (const [fId, stream] of Array.from(incomingStreams.entries())) {
+              if (!stream.completed && (!stream.senderPeerId || stream.senderPeerId === peerId)) {
+                const pct = Math.round((stream.receivedCount / Math.max(stream.totalChunks, 1)) * 100);
+                setTransferStatus(`Transfer paused at ${pct}% — waiting to reconnect…`);
+                scheduleStreamHoldTimers(fId);
+              }
+            }
             peerLastSeen.delete(peerId);
             updatePeerStatus();
           }
           return;
         }
         if (!payload.fileId) return;
+        if (payload.type === 'FILE_RECEIVED_ACK') {
+          cleanupSenderActiveFile(payload.fileId);
+          return;
+        }
+        if (payload.type === 'RESUME_REQUEST') {
+          const active = senderActiveFiles.get(payload.fileId);
+          if (!active || active.resuming) return;
+          let validMissing = [];
+          if (Array.isArray(payload.missingRanges)) {
+            validMissing = expandRangesToIndices(payload.missingRanges, active.totalChunks);
+          } else if (Array.isArray(payload.missingIndices)) {
+            validMissing = payload.missingIndices.filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < active.totalChunks);
+          }
+          if (!validMissing.length) return;
+          active.resuming = true;
+          setTransferState(true);
+          await toggleWakeLock(true);
+          try {
+            await fileMetaAction.send(active.fileMeta);
+            await streamChunksToLanes(active.file, payload.fileId, active.totalChunks, validMissing, active.fileMeta.name);
+            setTransferStatus(`Resumed & sent ${active.fileMeta.name} successfully.`);
+          } catch (err) {
+            console.warn('Resume transfer error:', err);
+            setTransferStatus(`Could not resume ${active.fileMeta.name}: ${err.message || 'transfer failed'}`, true);
+          } finally {
+            active.resuming = false;
+            setTransferState(false);
+            await toggleWakeLock(false);
+          }
+          return;
+        }
         if (payload.type === 'REMOTE_WIPE') {
+          cleanupIncomingStream(payload.fileId);
+          pendingFileMeta.delete(String(payload.fileId));
           const existingRec = receiverFileStore.get(payload.fileId);
           if (existingRec && existingRec.senderPeerId && peerId && existingRec.senderPeerId !== peerId) {
             return;
@@ -1041,6 +1518,7 @@
             ctrlAction.send({ type: 'WIPE_ACK', fileId: payload.fileId, wasDownloaded }).catch(() => {});
           }
         } else if (payload.type === 'WIPE_ACK') {
+          cleanupSenderActiveFile(payload.fileId);
           const entry = senderWipeRegistry.get(payload.fileId);
           if (entry) {
             const ackPeerId = String(peerId || '');
@@ -1068,6 +1546,7 @@
             }
           }
         } else if (payload.type === 'PRINT_COMPLETED') {
+          cleanupSenderActiveFile(payload.fileId);
           const entry = senderWipeRegistry.get(payload.fileId);
           if (entry) {
             const senderPeerId = String(peerId || '');
@@ -1095,12 +1574,14 @@
       }
 
       if (getFileAction && typeof getFileAction === 'object') {
+        let fallbackStartTime = 0;
         bindEvent(getFileAction, 'onReceive', ({ byteLength, metadata, peerId } = {}) => {
           if (peerId) peerLastSeen.set(peerId, Date.now());
           if (byteLength > MAX_TRANSFER_BYTES) {
             setTransferStatus('Incoming file rejected: maximum allowed size is 500 MB.', true);
             return false;
           }
+          fallbackStartTime = performance.now();
           toggleWakeLock(true);
           setTransferStatus(`Incoming ${metadata?.name || 'file'}…`);
           return true;
@@ -1109,7 +1590,14 @@
         bindEvent(getFileAction, 'onReceiveProgress', (pct, info = {}, maybePeerId) => {
           const activePeerId = info?.peerId || (typeof maybePeerId === 'string' ? maybePeerId : null);
           if (activePeerId) peerLastSeen.set(activePeerId, Date.now());
-          setTransferStatus(`Receiving ${info?.metadata?.name || 'file'}: ${Math.round(pct * 100)}%`);
+          const totalBytes = Number(info?.metadata?.size || 0);
+          const doneBytes = Math.round(pct * totalBytes);
+          const pctInt = Math.round(pct * 100);
+          if (totalBytes > 0 && fallbackStartTime > 0) {
+            setTransferStatus(formatSpeedAndEta(`Receiving ${info?.metadata?.name || 'file'}`, pctInt, doneBytes, totalBytes, fallbackStartTime));
+          } else {
+            setTransferStatus(`Receiving ${info?.metadata?.name || 'file'}: ${pctInt}%`);
+          }
         });
       }
 
@@ -1169,6 +1657,7 @@
           const isPrintOnly = Boolean(meta.printOnly);
           const fileId = meta.fileId || null;
           if (fileId) {
+            cleanupIncomingStream(fileId);
             receiverFileStore.set(fileId, { url, blob, iframe: null, bodyWrap: null, senderPeerId: peerKey, downloaded: false });
             if (isPrintOnly) {
               printOnlyStore.set(fileId, { url, blob, iframe: null, bodyWrap: null });
@@ -1182,10 +1671,13 @@
             printOnly: isPrintOnly,
             fileId
           });
+          if (fileId && ctrlAction) {
+            ctrlAction.send({ type: 'FILE_RECEIVED_ACK', fileId }).catch(() => {});
+          }
           setTransferStatus(`Received ${name} successfully.`);
           setTimeout(() => { if (!transferStatusEl.classList.contains('error')) setTransferStatus(''); }, 3500);
         } finally {
-          if (!isTransferring) {
+          if (!isTransferring && incomingStreams.size === 0) {
             toggleWakeLock(false);
           }
         }
@@ -1262,24 +1754,27 @@
       setTransferState(true);
       await toggleWakeLock(true);
       try {
-        for (const file of files) {
-          if (file.size > MAX_TRANSFER_BYTES) {
-            setTransferStatus(`${file.name} is larger than the 500 MB limit and was skipped.`, true);
+        for (const rawFile of files) {
+          if (rawFile.size > MAX_TRANSFER_BYTES) {
+            setTransferStatus(`${rawFile.name} is larger than the 500 MB limit and was skipped.`, true);
             continue;
           }
           try {
             const isPrintOnly = Boolean($('print-only-toggle')?.checked);
-            const effectiveMime = (file.type && file.type !== 'application/octet-stream')
-              ? file.type
-              : (inferMimeFromName(file.name) || 'application/octet-stream');
+            const initialMime = (rawFile.type && rawFile.type !== 'application/octet-stream')
+              ? rawFile.type
+              : (inferMimeFromName(rawFile.name) || 'application/octet-stream');
             if (isPrintOnly) {
               const allowedPrintMimes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif']);
-              const isAllowedPrintExt = /\.(pdf|jpe?g|png|webp|gif)$/i.test(file.name || '');
-              if (!allowedPrintMimes.has(effectiveMime.toLowerCase()) && !isAllowedPrintExt) {
+              const isAllowedPrintExt = /\.(pdf|jpe?g|png|webp|gif)$/i.test(rawFile.name || '');
+              if (!allowedPrintMimes.has(initialMime.toLowerCase()) && !isAllowedPrintExt) {
                 setTransferStatus('Print-Only Mode only supports PDF and image files (JPG, PNG, WebP). Uncheck Print-Only Mode to send other file types.', true);
                 continue;
               }
             }
+
+            const { file, effectiveMime } = await compressFileIfEnabled(rawFile, initialMime);
+
             const fileId = (typeof crypto !== 'undefined' && crypto.randomUUID)
               ? crypto.randomUUID()
               : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -1290,16 +1785,36 @@
               fileId,
               ...(isPrintOnly ? { printOnly: true } : {})
             };
+
+            const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+            const holdTimer = setTimeout(() => cleanupSenderActiveFile(fileId), RESUME_HOLD_MS);
+            senderActiveFiles.set(fileId, { file, fileMeta, totalChunks, holdTimer, resuming: false });
+
             setTransferStatus(`Sending ${file.name}: 0%`);
             await fileMetaAction.send(fileMeta);
-            await fileAction.send(file, {
-              metadata: fileMeta,
-              onProgress: (pct) => {
-                setTransferStatus(`Sending ${file.name}: ${Math.round(pct * 100)}%`);
-              }
-            });
+
+            try {
+              const allIndices = Array.from({ length: totalChunks }, (_, idx) => idx);
+              await streamChunksToLanes(file, fileId, totalChunks, allIndices, file.name);
+            } catch (laneErr) {
+              console.warn('Parallel lane streaming failed, falling back to fileAction.send:', laneErr);
+              const fallbackStartTime = performance.now();
+              await fileAction.send(file, {
+                metadata: fileMeta,
+                onProgress: (pct) => {
+                  const pctInt = Math.round(pct * 100);
+                  const doneBytes = Math.round(pct * file.size);
+                  setTransferStatus(formatSpeedAndEta(`Sending ${file.name}`, pctInt, doneBytes, file.size, fallbackStartTime));
+                }
+              });
+            }
+
+            const sizeNote = file.size < rawFile.size
+              ? `${(file.size / 1024).toFixed(1)} KB (compressed from ${(rawFile.size / 1024).toFixed(1)} KB)`
+              : `${(file.size / 1024).toFixed(1)} KB`;
+
             addFeedItem({
-              meta: `File sent • ${file.name} • ${(file.size / 1024).toFixed(1)} KB`,
+              meta: `File sent • ${file.name} • ${sizeNote}`,
               text: isPrintOnly
                 ? 'Sent as Print-Only. Receiver sees only Print (no Download).'
                 : 'Transfer completed on this device. The recipient can view, download, or print the file from their received feed.',
@@ -1311,7 +1826,7 @@
             setTransferStatus(`Sent ${file.name} successfully.`);
           } catch (err) {
             console.error(err);
-            setTransferStatus(`Could not send ${file.name}: ${err.message || 'transfer failed'}`, true);
+            setTransferStatus(`Could not send ${rawFile.name}: ${err.message || 'transfer failed'}`, true);
           }
         }
       } finally {
@@ -1368,9 +1883,12 @@
       const zipTree = {};
       for (const { relativePath, file } of collected) {
         const buf = new Uint8Array(await file.arrayBuffer());
-        zipTree[relativePath] = [buf, { level: 1 }];
+        const dotIdx = file.name.lastIndexOf('.');
+        const ext = dotIdx > 0 ? file.name.slice(dotIdx).toLowerCase() : '';
+        const level = ALREADY_COMPRESSED_EXTS.has(ext) ? 0 : 1;
+        zipTree[relativePath] = [buf, { level }];
       }
-      const zippedBytes = zipSync(zipTree, { level: 1 });
+      const zippedBytes = zipSync(zipTree);
       const safeName = `${String(archiveBaseName || 'archive').replace(/[\\/:*?"<>|]/g, '_')}.zip`;
       return new File([zippedBytes], safeName, { type: 'application/zip' });
     }
@@ -1497,14 +2015,16 @@
       return (
         senderWipeRegistry.size > 0 ||
         receiverFileStore.size > 0 ||
-        printOnlyStore.size > 0
+        printOnlyStore.size > 0 ||
+        incomingStreams.size > 0 ||
+        senderActiveFiles.size > 0
       );
     }
 
     function confirmLeaveCurrentRoom(actionLabel, disconnectsPeer = true) {
       if (!hasActiveTransferState()) return true;
-      const isSender = senderWipeRegistry.size > 0;
-      const isReceiver = receiverFileStore.size > 0 || printOnlyStore.size > 0 || feedItems.length > 0;
+      const isSender = senderWipeRegistry.size > 0 || senderActiveFiles.size > 0;
+      const isReceiver = receiverFileStore.size > 0 || printOnlyStore.size > 0 || feedItems.length > 0 || incomingStreams.size > 0;
       let message = '';
       if (isSender && isReceiver) {
         message = disconnectsPeer
@@ -1547,6 +2067,7 @@
 
     window.addEventListener('pagehide', () => {
       toggleWakeLock(false);
+      clearAllStreamsAndActiveFiles();
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -1560,7 +2081,7 @@
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        if (isTransferring) toggleWakeLock(true);
+        if (isTransferring || incomingStreams.size > 0) toggleWakeLock(true);
         if (qrWrapper.style.display !== 'none' && shareUrl) renderQr();
       }
     });
